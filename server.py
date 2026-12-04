@@ -1,0 +1,351 @@
+"""FastAPI backend serving the Quant Terminal UI, intraday/daily analysis, and live multi-market scanner."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+import time
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+import yfinance as yf
+
+from predictor import default_period_for_interval, normalize_interval
+from quant_engine import TERMINAL_MARKETS, _infer_market_and_name, analyze_ticker, fetch_sector_news
+
+BASE_DIR = Path(__file__).resolve().parent
+WEB_DIR = BASE_DIR / "web"
+
+app = FastAPI(title="Antigravity Quant Terminal", version="2.1.0")
+
+# Dynamic TTL cache: 30s for live intraday charts, 180s for daily charts.
+_ANALYSIS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_NEWS_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_NEWS_TTL_SEC = 10.0
+_STRIP_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_STRIP_TTL_SEC = 60.0
+
+STRIP_TICKERS = [
+    ("^NSEI", "NIFTY 50", "INDIA"),
+    ("RELIANCE.NS", "RELIANCE", "INDIA"),
+    ("^GSPC", "S&P 500", "GLOBAL"),
+    ("NVDA", "NVDA", "GLOBAL"),
+    ("AAPL", "AAPL", "GLOBAL"),
+    ("GC=F", "GOLD", "METALS"),
+    ("SI=F", "SILVER", "METALS"),
+    ("USDINR=X", "USD/INR", "FOREX"),
+    ("EURUSD=X", "EUR/USD", "FOREX"),
+    ("BTC-USD", "BTC", "CRYPTO"),
+    ("ETH-USD", "ETH", "CRYPTO"),
+]
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/markets")
+def get_markets() -> dict[str, Any]:
+    return {"markets": TERMINAL_MARKETS}
+
+
+def _cache_ttl_for_interval(interval: str) -> float:
+    return 30.0 if interval in {"1m", "3m", "5m", "15m", "1h"} else 180.0
+
+
+def _get_or_analyze(
+    ticker: str,
+    market: str | None = None,
+    horizon: int = 1,
+    interval: str = "1d",
+    period: str | None = None,
+    slippage_bps: float | None = None,
+    capital: float | None = None,
+    risk_pct: float = 1.0,
+    refresh: bool = False,
+    demo: bool = False,
+) -> dict[str, Any]:
+    clean_ticker = ticker.strip().upper()
+    norm_interval = normalize_interval(interval)
+    eff_period = period or default_period_for_interval(norm_interval)
+    cache_key = (
+        clean_ticker,
+        (market or "").upper(),
+        horizon,
+        norm_interval,
+        eff_period,
+        slippage_bps,
+        capital,
+        round(risk_pct, 2),
+        demo,
+    )
+    now = time.time()
+    ttl = _cache_ttl_for_interval(norm_interval)
+
+    if not refresh and cache_key in _ANALYSIS_CACHE:
+        cached_at, payload = _ANALYSIS_CACHE[cache_key]
+        if now - cached_at < ttl:
+            return payload
+
+    payload = analyze_ticker(
+        ticker=clean_ticker,
+        market=market,
+        horizon=horizon,
+        period=eff_period,
+        interval=norm_interval,
+        slippage_bps=slippage_bps,
+        capital=capital,
+        risk_pct=risk_pct,
+        demo=demo,
+    )
+    _ANALYSIS_CACHE[cache_key] = (now, payload)
+    return payload
+
+
+@app.get("/api/analyze")
+def analyze(
+    ticker: str = Query(..., min_length=1, max_length=24),
+    market: str | None = Query(default=None),
+    horizon: int = Query(default=1, ge=1, le=20),
+    interval: str = Query(default="1d"),
+    period: str | None = Query(default=None),
+    slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
+    capital: float | None = Query(default=None, gt=0.0),
+    risk_pct: float = Query(default=1.0, ge=0.25, le=5.0),
+    refresh: bool = Query(default=False),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    clean_ticker = ticker.strip().upper()
+    try:
+        return _get_or_analyze(
+            ticker=clean_ticker,
+            market=market,
+            horizon=horizon,
+            interval=interval,
+            period=period,
+            slippage_bps=slippage_bps,
+            capital=capital,
+            risk_pct=risk_pct,
+            refresh=refresh,
+            demo=demo,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Failed to analyze {clean_ticker}: {exc}") from exc
+
+
+@app.get("/api/news")
+def get_sector_news(
+    sector: str = Query(default="ALL"),
+    refresh: bool = Query(default=False),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    norm_sec = sector.strip().upper()
+    key = (norm_sec, demo)
+    now = time.time()
+    if not refresh and key in _NEWS_CACHE:
+        cached_at, payload = _NEWS_CACHE[key]
+        if now - cached_at < _NEWS_TTL_SEC:
+            return payload
+
+    try:
+        payload = fetch_sector_news(sector=norm_sec, demo=demo)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Failed to fetch sector news: {exc}") from exc
+
+    _NEWS_CACHE[key] = (now, payload)
+    return payload
+
+
+def _resolve_scan_targets(market: str, tickers: str | None, full: bool = False) -> list[tuple[str, str, str]]:
+    if tickers:
+        targets: list[tuple[str, str, str]] = []
+        for raw in tickers.split(","):
+            sym = raw.strip().upper()
+            if not sym:
+                continue
+            inferred_mkt, _ = _infer_market_and_name(sym, None if market.upper() == "ALL" else market)
+            targets.append((sym, inferred_mkt, "Custom"))
+        return targets
+
+    mkt_upper = market.strip().upper()
+    if mkt_upper == "ALL":
+        groups = ["INDIA", "GLOBAL", "CRYPTO", "FOREX", "METALS"]
+        targets = []
+        limit = None if full else 5
+        for grp in groups:
+            for item in TERMINAL_MARKETS[grp][:limit]:
+                targets.append((item["ticker"], grp, item.get("sector", "")))
+        return targets
+
+    if mkt_upper == "NIFTY50":
+        limit = None if full else 15
+        return [(item["ticker"], "INDIA", item.get("sector", "")) for item in TERMINAL_MARKETS["NIFTY50"][:limit]]
+
+    if mkt_upper in TERMINAL_MARKETS:
+        return [(item["ticker"], mkt_upper, item.get("sector", "")) for item in TERMINAL_MARKETS[mkt_upper]]
+
+    raise ValueError(f"Unknown market '{market}'. Use ALL, INDIA, NIFTY50, GLOBAL, CRYPTO, FOREX, or METALS.")
+
+
+@app.get("/api/scan")
+def scan_markets(
+    market: str = Query(default="ALL"),
+    tickers: str | None = Query(default=None, max_length=400),
+    horizon: int = Query(default=1, ge=1, le=20),
+    interval: str = Query(default="1d"),
+    period: str | None = Query(default=None),
+    slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
+    full: bool = Query(default=False),
+    refresh: bool = Query(default=False),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    try:
+        norm_interval = normalize_interval(interval)
+        targets = _resolve_scan_targets(market, tickers, full=full)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not targets:
+        raise HTTPException(status_code=400, detail="No valid tickers provided to scan.")
+
+    def _scan_one(entry: tuple[str, str, str]) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+        sym, mkt, sector = entry
+        try:
+            data = _get_or_analyze(
+                ticker=sym,
+                market=mkt,
+                horizon=horizon,
+                interval=norm_interval,
+                period=period,
+                slippage_bps=slippage_bps,
+                refresh=refresh,
+                demo=demo,
+            )
+            pred = data["prediction"]
+            bt = data["backtest_5y"]
+            news = data["news"]
+            tp = data["trade_plan"]
+            return (
+                {
+                    "ticker": data["ticker"],
+                    "name": data["name"],
+                    "market": data["market"],
+                    "sector": sector,
+                    "as_of_date": data["as_of_date"],
+                    "last_close": data["last_close"],
+                    "daily_change_pct": data["daily_change_pct"],
+                    "direction": pred["direction"],
+                    "predicted_win_pct": pred["predicted_win_pct"],
+                    "expected_move_pct": pred["expected_move_pct"],
+                    "target_price": pred["target_price"],
+                    "oos_win_pct": bt["win_pct"],
+                    "high_conf_win_pct": bt["high_conf_win_pct"],
+                    "net_oos_ret_pct": bt["strategy_cum_ret_pct"],
+                    "oos_trades": bt["oos_trades"],
+                    "news_condition": news["condition"],
+                    "combined_stance": data["combined_stance"],
+                    "trade_decision": tp["decision"],
+                    "trade_score": tp["score"],
+                    "entry_price": tp["entry_price"],
+                    "stop_loss": tp["stop_loss"],
+                    "take_profit_1": tp["take_profit_1"],
+                    "risk_reward_1": tp["risk_reward_1"],
+                },
+                None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return None, {"ticker": sym, "error": str(exc)}
+
+    items: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for row, err in pool.map(_scan_one, targets):
+            if row is not None:
+                items.append(row)
+            elif err is not None:
+                errors.append(err)
+
+    # Sort actionable trades (TAKE BUY / TAKE SELL SHORT) first, then by confidence & OOS win %
+    items.sort(
+        key=lambda r: (
+            0 if r["trade_decision"].startswith("NO TRADE") else 1,
+            r["predicted_win_pct"],
+            r["oos_win_pct"],
+        ),
+        reverse=True,
+    )
+    return {
+        "market": market.strip().upper(),
+        "horizon_days": horizon,
+        "interval": norm_interval,
+        "demo": demo,
+        "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+    }
+
+
+def _fetch_strip_item(item: tuple[str, str, str]) -> dict[str, Any] | None:
+    ticker, label, market = item
+    try:
+        hist = yf.download(ticker, period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
+        if hist is None or hist.empty:
+            return None
+        close = hist["Close"]
+        if hasattr(close, "columns"):
+            close = close.iloc[:, 0]
+        close = close.dropna()
+        if len(close) < 2:
+            return None
+        last_px = float(close.iloc[-1])
+        prev_px = float(close.iloc[-2])
+        chg_pct = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+        return {
+            "ticker": ticker,
+            "label": label,
+            "market": market,
+            "price": round(last_px, 4 if last_px < 10 else 2),
+            "change_pct": round(chg_pct, 2),
+        }
+    except Exception:
+        return None
+
+
+@app.get("/api/ticker-strip")
+def ticker_strip(demo: bool = Query(default=False)) -> dict[str, Any]:
+    global _STRIP_CACHE  # noqa: PLW0603
+    if demo:
+        demo_items = [
+            {"ticker": t, "label": lbl, "market": mkt, "price": 100.0 + idx * 50.0, "change_pct": round((-1) ** idx * (0.45 + idx * 0.2), 2)}
+            for idx, (t, lbl, mkt) in enumerate(STRIP_TICKERS)
+        ]
+        return {"items": demo_items}
+
+    now = time.time()
+    if _STRIP_CACHE is not None and (now - _STRIP_CACHE[0]) < _STRIP_TTL_SEC:
+        return {"items": _STRIP_CACHE[1]}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fetched = [item for item in pool.map(_fetch_strip_item, STRIP_TICKERS) if item is not None]
+
+    if fetched:
+        _STRIP_CACHE = (now, fetched)
+    return {"items": fetched}
+
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(str(WEB_DIR / "index.html"))
