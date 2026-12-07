@@ -193,6 +193,9 @@
             </div>
             <div class="decision-headline" id="trade-decision-headline">Evaluating institutional confluence &amp; slippage...</div>
             <div class="decision-trailing" id="trade-trailing-rule">--</div>
+            <div class="quick-paper-row">
+              <button class="cmd-btn" id="quick-paper-btn" title="Execute Paper Trade following model BUY/SELL suggestion">⚡ PAPER TRADE SUGGESTION</button>
+            </div>
           </div>
           <div class="decision-levels">
             <div class="lvl-cell"><span>ENTRY PRICE</span><strong id="lvl-entry">--</strong></div>
@@ -295,6 +298,41 @@
             </div>
           </div>
           <div class="nfo-strip hidden" id="nfo-strip"></div>
+
+          <!-- Live Mark-to-Market Paper Trading Portfolio -->
+          <div class="paper-portfolio-box" id="paper-portfolio-box">
+            <div class="paper-stats-bar">
+              <div class="paper-stat"><span>PAPER EQUITY</span><strong id="pp-equity">100,000.00</strong></div>
+              <div class="paper-stat"><span>UNREALIZED P&amp;L</span><strong id="pp-unrl">+0.00</strong></div>
+              <div class="paper-stat"><span>REALIZED P&amp;L</span><strong id="pp-real">+0.00</strong></div>
+              <div class="paper-stat"><span>PAPER WIN %</span><strong class="cyan" id="pp-win">N/A (0)</strong></div>
+              <div class="paper-stat-actions">
+                <button class="action-btn" id="refresh-paper-btn">↻ LIVE MTM</button>
+                <button class="action-btn" id="reset-paper-btn">RESET ₹/$100K</button>
+              </div>
+            </div>
+            <div class="exec-log-wrap">
+              <table class="scanner-table signals-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Qty</th>
+                    <th>Entry</th>
+                    <th>Live Price</th>
+                    <th>SL / TP</th>
+                    <th>Live P&amp;L</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="paper-open-tbody">
+                  <tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE SUGGESTION</strong> above to test live!</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="exec-log-wrap">
             <table class="scanner-table signals-table">
               <thead>
@@ -376,7 +414,7 @@
 
         <!-- Charts Row -->
         <section class="charts-grid">
-          <div class="panel-box chart-panel">
+          <div class="panel-box chart-panel" id="price-chart-panel">
             <div class="panel-head chart-head-wrap">
               <div>
                 <span class="panel-title">PRICE CHART · UP/DOWN FORECAST · BUY/SELL INDICATION</span>
@@ -388,6 +426,7 @@
                   <button class="seg-btn" data-chart-src="tv">TRADINGVIEW</button>
                   <button class="seg-btn" data-chart-src="split">SPLIT</button>
                 </div>
+                <button class="scan-launch-btn" id="fullscreen-chart-btn" title="Open Chart / TradingView in Fullscreen">⛶ FULLSCREEN</button>
                 <div class="overlay-toggles" id="chart-tf-bar" title="Select chart candle timeframe">
                   <button class="seg-btn" data-interval="1m">1m</button>
                   <button class="seg-btn" data-interval="3m">3m</button>
@@ -518,7 +557,68 @@
           <div class="sector-pulse-strip" id="sector-pulse-strip"></div>
           <div class="sector-news-grid" id="sector-news-grid"></div>
         </section>
+
+        <!-- Interactive Global Earth Market Map & Country Photo News -->
+        <section class="panel-box earth-panel" id="earth-panel">
+          <div class="panel-head chart-head-wrap">
+            <div>
+              <span class="panel-title">GLOBAL EARTH MARKET RADAR · BOOMING COUNTRIES &amp; LIVE PHOTO NEWS</span>
+              <span class="panel-meta" id="earth-meta">Drag or spin Earth and click any country pin to see booming markets &amp; photo news</span>
+            </div>
+            <div class="overlay-toggles">
+              <button class="action-btn" id="earth-spin-btn">⟳ AUTO-SPIN: ON</button>
+              <button class="action-btn" id="earth-refresh-btn">↻ REFRESH GLOBE</button>
+            </div>
+          </div>
+
+          <div class="earth-layout">
+            <div class="earth-globe-col">
+              <div class="earth-canvas-wrap">
+                <canvas id="earth-canvas"></canvas>
+              </div>
+              <div class="earth-country-pills" id="earth-country-pills"></div>
+            </div>
+
+            <div class="earth-details-col">
+              <div class="boom-leaderboard">
+                <div class="kpi-label">WHICH MARKET IS BOOMING RIGHT NOW</div>
+                <div class="boom-cards" id="boom-cards"></div>
+              </div>
+
+              <div class="country-brief" id="country-brief">
+                <div class="country-brief-head">
+                  <div>
+                    <span class="market-badge" id="earth-country-badge">IN</span>
+                    <strong id="earth-country-name">India (NIFTY 50)</strong>
+                    <span class="panel-meta" id="earth-country-price">--</span>
+                  </div>
+                  <button class="cmd-btn" id="earth-load-index-btn">LOAD COUNTRY CHART</button>
+                </div>
+              </div>
+
+              <div class="kpi-label" style="padding: 6px 12px 0;">COUNTRY PHOTO NEWS (TAP ANY PHOTO TO READ WHAT HAPPENED)</div>
+              <div class="photo-news-grid" id="photo-news-grid"></div>
+            </div>
+          </div>
+        </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Photo News Reader Modal -->
+  <div class="photo-modal hidden" id="photo-modal">
+    <div class="photo-modal-card">
+      <button class="action-btn photo-modal-close" id="photo-modal-close">✕ CLOSE</button>
+      <img id="photo-modal-img" src="" alt="News Photo" />
+      <div class="photo-modal-body">
+        <div class="news-item-top">
+          <span class="news-meta" id="photo-modal-meta">--</span>
+          <span class="sent-tag" id="photo-modal-sent">--</span>
+        </div>
+        <h2 id="photo-modal-title">--</h2>
+        <p id="photo-modal-summary">--</p>
+        <a id="photo-modal-link" class="cmd-btn" href="#" target="_blank" rel="noopener noreferrer">READ FULL ARTICLE ↗</a>
+      </div>
     </div>
   </div>
 

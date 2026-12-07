@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pandas as pd
+import yfinance as yf
 
 
 COINDCX_PUBLIC_BASE = "https://public.coindcx.com"
@@ -35,6 +36,13 @@ class BrokerCredentials:
 
 _CREDS = BrokerCredentials()
 _EXECUTION_LOG: list[dict[str, Any]] = []
+_PAPER_STATE: dict[str, Any] = {
+    "starting_capital": 100_000.0,
+    "realized_pnl": 0.0,
+    "open_positions": [],
+    "closed_trades": [],
+    "next_seq": 1,
+}
 
 
 def get_broker_status() -> dict[str, Any]:
@@ -298,23 +306,36 @@ def execute_quant_order(
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     if norm_broker == "PAPER":
-        ticket = {
-            "id": f"SIM-{len(_EXECUTION_LOG) + 1:04d}",
+        # Simulate realistic 2 bps fill slippage so paper mode behaves like live execution.
+        slip_mult = 1.0002 if norm_side == "BUY" else 0.9998
+        fill_price = round(float(entry_price) * slip_mult, 4)
+        pos_id = f"SIM-{_PAPER_STATE['next_seq']:04d}"
+        _PAPER_STATE["next_seq"] += 1
+
+        position = {
+            "id": pos_id,
             "timestamp": ts,
             "broker": "PAPER",
             "strategy": strategy_name,
+            "ticker": ticker.strip().upper(),
             "symbol": tradingsymbol or ticker,
             "exchange": exchange,
             "product": product,
             "side": norm_side,
-            "quantity": quantity,
+            "quantity": float(quantity),
             "order_type": order_type,
-            "entry_price": entry_price,
-            "stop_loss": stop_loss,
-            "take_profit": take_profit,
-            "risk_pct": risk_pct,
-            "status": "FILLED (PAPER SIM)",
+            "entry_price": fill_price,
+            "live_price": fill_price,
+            "stop_loss": float(stop_loss),
+            "take_profit": float(take_profit),
+            "risk_pct": float(risk_pct),
+            "unrealized_pnl": 0.0,
+            "unrealized_pnl_pct": 0.0,
+            "status": "OPEN (LIVE PAPER)",
         }
+        _PAPER_STATE["open_positions"].append(position)
+        ticket = dict(position)
+        ticket["status"] = "FILLED (LIVE PAPER)"
         _EXECUTION_LOG.append(ticket)
         return ticket
 
@@ -389,3 +410,164 @@ def execute_quant_order(
 
 def get_execution_log() -> list[dict[str, Any]]:
     return list(reversed(_EXECUTION_LOG[-50:]))
+
+
+def _fetch_live_quote(ticker: str, fallback_price: float, demo: bool = False) -> float:
+    if demo:
+        return fallback_price
+    try:
+        hist = yf.download(ticker, period="1d", interval="1m", auto_adjust=True, progress=False, threads=False)
+        if hist is None or hist.empty:
+            hist = yf.download(ticker, period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
+        if hist is None or hist.empty:
+            return fallback_price
+        close = hist["Close"]
+        if hasattr(close, "columns"):
+            close = close.iloc[:, 0]
+        close = close.dropna()
+        if close.empty:
+            return fallback_price
+        return float(close.iloc[-1])
+    except Exception:
+        return fallback_price
+
+
+def _finalize_paper_close(pos: dict[str, Any], exit_price: float, exit_reason: str) -> dict[str, Any]:
+    slip_mult = 0.9998 if pos["side"] == "BUY" else 1.0002
+    fill_exit = round(float(exit_price) * slip_mult, 4)
+    entry_px = float(pos["entry_price"])
+    qty = float(pos["quantity"])
+    pnl = ((fill_exit - entry_px) * qty) if pos["side"] == "BUY" else ((entry_px - fill_exit) * qty)
+    pnl_pct = ((fill_exit / entry_px) - 1.0) * 100.0 if pos["side"] == "BUY" else (1.0 - (fill_exit / entry_px)) * 100.0
+
+    _PAPER_STATE["realized_pnl"] += pnl
+    closed = {
+        "id": pos["id"],
+        "ticker": pos["ticker"],
+        "symbol": pos["symbol"],
+        "strategy": pos["strategy"],
+        "side": pos["side"],
+        "quantity": qty,
+        "entry_price": entry_px,
+        "exit_price": fill_exit,
+        "exit_reason": exit_reason,
+        "realized_pnl": round(pnl, 2),
+        "realized_pnl_pct": round(pnl_pct, 2),
+        "won": pnl > 0.0,
+        "opened_at": pos["timestamp"],
+        "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    _PAPER_STATE["closed_trades"].append(closed)
+    _EXECUTION_LOG.append({
+        "id": f"{pos['id']}-X",
+        "timestamp": closed["closed_at"],
+        "broker": "PAPER",
+        "strategy": pos["strategy"],
+        "symbol": pos["symbol"],
+        "exchange": pos.get("exchange", "NSE"),
+        "product": pos.get("product", "MIS"),
+        "side": "SELL" if pos["side"] == "BUY" else "BUY",
+        "quantity": qty,
+        "order_type": "MARKET",
+        "entry_price": fill_exit,
+        "stop_loss": pos["stop_loss"],
+        "take_profit": pos["take_profit"],
+        "risk_pct": pos["risk_pct"],
+        "status": f"{exit_reason} ({pnl:+.2f})",
+    })
+    return closed
+
+
+def get_paper_portfolio(refresh_prices: bool = True, demo: bool = False) -> dict[str, Any]:
+    """Return live mark-to-market Paper Portfolio and auto-trigger SL/TP exits."""
+    remaining: list[dict[str, Any]] = []
+    newly_closed: list[dict[str, Any]] = []
+
+    # Cache live quotes per ticker within one refresh call
+    quote_cache: dict[str, float] = {}
+    for pos in _PAPER_STATE["open_positions"]:
+        tk = pos["ticker"]
+        if refresh_prices:
+            if tk not in quote_cache:
+                quote_cache[tk] = _fetch_live_quote(tk, float(pos["live_price"]), demo=demo)
+            live_px = quote_cache[tk]
+        else:
+            live_px = float(pos["live_price"])
+
+        pos["live_price"] = round(live_px, 4)
+        sl = float(pos["stop_loss"])
+        tp = float(pos["take_profit"])
+
+        hit_reason: str | None = None
+        if pos["side"] == "BUY":
+            if live_px <= sl:
+                hit_reason = "AUTO SL HIT"
+            elif live_px >= tp:
+                hit_reason = "AUTO TP HIT"
+        else:
+            if live_px >= sl:
+                hit_reason = "AUTO SL HIT"
+            elif live_px <= tp:
+                hit_reason = "AUTO TP HIT"
+
+        if hit_reason:
+            newly_closed.append(_finalize_paper_close(pos, live_px, hit_reason))
+            continue
+
+        entry_px = float(pos["entry_price"])
+        qty = float(pos["quantity"])
+        unrl = ((live_px - entry_px) * qty) if pos["side"] == "BUY" else ((entry_px - live_px) * qty)
+        unrl_pct = ((live_px / entry_px) - 1.0) * 100.0 if pos["side"] == "BUY" else (1.0 - (live_px / entry_px)) * 100.0
+        pos["unrealized_pnl"] = round(unrl, 2)
+        pos["unrealized_pnl_pct"] = round(unrl_pct, 2)
+        remaining.append(pos)
+
+    _PAPER_STATE["open_positions"] = remaining
+    unrealized_total = sum(float(p["unrealized_pnl"]) for p in remaining)
+    realized_total = float(_PAPER_STATE["realized_pnl"])
+    starting = float(_PAPER_STATE["starting_capital"])
+    equity = starting + realized_total + unrealized_total
+    closed = list(reversed(_PAPER_STATE["closed_trades"][-50:]))
+    wins = sum(1 for c in _PAPER_STATE["closed_trades"] if c["won"])
+    total_closed = len(_PAPER_STATE["closed_trades"])
+    win_pct = round((wins / total_closed) * 100.0, 1) if total_closed > 0 else None
+
+    return {
+        "starting_capital": round(starting, 2),
+        "realized_pnl": round(realized_total, 2),
+        "unrealized_pnl": round(unrealized_total, 2),
+        "total_equity": round(equity, 2),
+        "return_pct": round(((equity / starting) - 1.0) * 100.0, 2) if starting > 0 else 0.0,
+        "closed_trades_count": total_closed,
+        "win_pct": win_pct,
+        "open_positions": remaining,
+        "closed_trades": closed,
+        "newly_closed": newly_closed,
+    }
+
+
+def close_paper_position(position_id: str, exit_price: float | None = None, demo: bool = False) -> dict[str, Any]:
+    """Close an open paper position at live market price (or explicit exit_price)."""
+    target_idx = next(
+        (idx for idx, p in enumerate(_PAPER_STATE["open_positions"]) if p["id"] == position_id),
+        None,
+    )
+    if target_idx is None:
+        raise ValueError(f"Open paper position '{position_id}' not found.")
+
+    pos = _PAPER_STATE["open_positions"].pop(target_idx)
+    px = float(exit_price) if exit_price is not None and exit_price > 0 else _fetch_live_quote(
+        pos["ticker"], float(pos["live_price"]), demo=demo
+    )
+    closed = _finalize_paper_close(pos, px, "MANUAL CLOSE")
+    return {"closed": closed, "portfolio": get_paper_portfolio(refresh_prices=False, demo=demo)}
+
+
+def reset_paper_portfolio(starting_capital: float = 100_000.0) -> dict[str, Any]:
+    """Reset the simulated paper trading account."""
+    _PAPER_STATE["starting_capital"] = max(1000.0, float(starting_capital))
+    _PAPER_STATE["realized_pnl"] = 0.0
+    _PAPER_STATE["open_positions"] = []
+    _PAPER_STATE["closed_trades"] = []
+    _PAPER_STATE["next_seq"] = 1
+    return get_paper_portfolio(refresh_prices=False, demo=True)

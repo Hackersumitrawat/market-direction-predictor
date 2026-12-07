@@ -42,11 +42,37 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "ITC.NS", "name": "ITC Limited", "sector": "FMCG"},
         {"ticker": "LT.NS", "name": "Larsen & Toubro", "sector": "Infrastructure"},
         {"ticker": "HINDUNILVR.NS", "name": "Hindustan Unilever", "sector": "FMCG"},
+        {"ticker": "HAL.NS", "name": "Hindustan Aeronautics", "sector": "Defence"},
+        {"ticker": "SIEMENS.NS", "name": "Siemens India", "sector": "Industrials"},
+        {"ticker": "DLF.NS", "name": "DLF Limited", "sector": "Real Estate"},
+        {"ticker": "PIDILITIND.NS", "name": "Pidilite Industries", "sector": "Chemicals"},
+        {"ticker": "VBL.NS", "name": "Varun Beverages", "sector": "Beverages"},
+        {"ticker": "CHOLAFIN.NS", "name": "Cholamandalam Inv", "sector": "NBFC"},
+        {"ticker": "RECLTD.NS", "name": "REC Limited", "sector": "Power Finance"},
+        {"ticker": "PFC.NS", "name": "Power Finance Corp", "sector": "Power Finance"},
+        {"ticker": "IOC.NS", "name": "Indian Oil Corp", "sector": "Energy"},
+        {"ticker": "GAIL.NS", "name": "GAIL India", "sector": "Gas Utility"},
+        {"ticker": "VEDL.NS", "name": "Vedanta Limited", "sector": "Metals & Mining"},
+        {"ticker": "TATAPOWER.NS", "name": "Tata Power", "sector": "Power"},
+        {"ticker": "INDIGO.NS", "name": "InterGlobe Aviation", "sector": "Aviation"},
+        {"ticker": "GODREJCP.NS", "name": "Godrej Consumer", "sector": "FMCG"},
+        {"ticker": "DABUR.NS", "name": "Dabur India", "sector": "FMCG"},
+        {"ticker": "HAVELLS.NS", "name": "Havells India", "sector": "Electricals"},
+        {"ticker": "ABB.NS", "name": "ABB India", "sector": "Automation"},
+        {"ticker": "BANKBARODA.NS", "name": "Bank of Baroda", "sector": "PSU Bank"},
+        {"ticker": "PNB.NS", "name": "Punjab National Bank", "sector": "PSU Bank"},
+        {"ticker": "DMART.NS", "name": "Avenue Supermarts (DMart)", "sector": "Retail"},
     ],
     "GLOBAL": [
         {"ticker": "^GSPC", "name": "S&P 500 Index", "sector": "US Benchmark"},
         {"ticker": "^IXIC", "name": "NASDAQ Composite", "sector": "US Tech"},
         {"ticker": "^DJI", "name": "Dow Jones Industrial", "sector": "US Blue Chip"},
+        {"ticker": "^FTSE", "name": "FTSE 100 (UK)", "sector": "Europe Benchmark"},
+        {"ticker": "^GDAXI", "name": "DAX 40 (Germany)", "sector": "Europe Benchmark"},
+        {"ticker": "^N225", "name": "Nikkei 225 (Japan)", "sector": "Asia Benchmark"},
+        {"ticker": "^HSI", "name": "Hang Seng (Hong Kong)", "sector": "Asia Benchmark"},
+        {"ticker": "^AXJO", "name": "ASX 200 (Australia)", "sector": "APAC Benchmark"},
+        {"ticker": "^KS11", "name": "KOSPI (South Korea)", "sector": "APAC Benchmark"},
         {"ticker": "AAPL", "name": "Apple Inc.", "sector": "Mega-Cap Tech"},
         {"ticker": "MSFT", "name": "Microsoft Corp.", "sector": "Mega-Cap Tech"},
         {"ticker": "NVDA", "name": "NVIDIA Corp.", "sector": "Semiconductors"},
@@ -77,6 +103,21 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "NVO", "name": "Novo Nordisk", "sector": "Pharma"},
         {"ticker": "KO", "name": "Coca-Cola Co.", "sector": "Consumer"},
         {"ticker": "PEP", "name": "PepsiCo Inc.", "sector": "Consumer"},
+        {"ticker": "PLTR", "name": "Palantir Technologies", "sector": "AI & Defence"},
+        {"ticker": "COIN", "name": "Coinbase Global", "sector": "Crypto Exchange"},
+        {"ticker": "ARM", "name": "Arm Holdings", "sector": "Chip Design"},
+        {"ticker": "UBER", "name": "Uber Technologies", "sector": "Mobility"},
+        {"ticker": "SHOP", "name": "Shopify Inc.", "sector": "E-Commerce"},
+        {"ticker": "PANW", "name": "Palo Alto Networks", "sector": "Cybersecurity"},
+        {"ticker": "CRWD", "name": "CrowdStrike", "sector": "Cybersecurity"},
+        {"ticker": "MU", "name": "Micron Technology", "sector": "Memory Chips"},
+        {"ticker": "QCOM", "name": "Qualcomm Inc.", "sector": "Mobile Chips"},
+        {"ticker": "INTC", "name": "Intel Corp.", "sector": "Semiconductors"},
+        {"ticker": "GS", "name": "Goldman Sachs", "sector": "Investment Bank"},
+        {"ticker": "BLK", "name": "BlackRock Inc.", "sector": "Asset Mgmt"},
+        {"ticker": "BABA", "name": "Alibaba Group", "sector": "China Tech"},
+        {"ticker": "SONY", "name": "Sony Group", "sector": "Japan Tech"},
+        {"ticker": "SAP", "name": "SAP SE", "sector": "Enterprise Software"},
     ],
     "CRYPTO": [
         {"ticker": "BTC-USD", "name": "Bitcoin", "sector": "Layer 1"},
@@ -89,6 +130,20 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "AVAX-USD", "name": "Avalanche", "sector": "Layer 1"},
         {"ticker": "LINK-USD", "name": "Chainlink", "sector": "Oracle"},
         {"ticker": "DOT-USD", "name": "Polkadot", "sector": "Interoperability"},
+        {"ticker": "TON-USD", "name": "Toncoin", "sector": "Layer 1"},
+        {"ticker": "SUI-USD", "name": "Sui", "sector": "Layer 1"},
+        {"ticker": "SHIB-USD", "name": "Shiba Inu", "sector": "Meme"},
+        {"ticker": "LTC-USD", "name": "Litecoin", "sector": "Payments"},
+        {"ticker": "UNI-USD", "name": "Uniswap", "sector": "DeFi DEX"},
+        {"ticker": "NEAR-USD", "name": "NEAR Protocol", "sector": "AI / L1"},
+        {"ticker": "APT-USD", "name": "Aptos", "sector": "Layer 1"},
+        {"ticker": "TRX-USD", "name": "TRON", "sector": "Layer 1"},
+        {"ticker": "BCH-USD", "name": "Bitcoin Cash", "sector": "Payments"},
+        {"ticker": "ATOM-USD", "name": "Cosmos", "sector": "Interchain"},
+        {"ticker": "ICP-USD", "name": "Internet Computer", "sector": "Cloud L1"},
+        {"ticker": "ARB-USD", "name": "Arbitrum", "sector": "Layer 2"},
+        {"ticker": "OP-USD", "name": "Optimism", "sector": "Layer 2"},
+        {"ticker": "INJ-USD", "name": "Injective", "sector": "DeFi L1"},
     ],
     "FOREX": [
         {"ticker": "USDINR=X", "name": "USD / INR", "sector": "Indian Rupee"},
@@ -237,6 +292,7 @@ class NewsArticle:
     url: str
     sentiment_label: str
     sentiment_score: float
+    image_url: str = ""
 
 
 def _infer_market_and_name(ticker: str, market_hint: str | None = None) -> tuple[str, str]:
@@ -343,6 +399,16 @@ def _extract_news_item(raw_item: dict[str, Any]) -> NewsArticle | None:
     elif content.get("link"):
         url = str(content["link"])
 
+    image_url = ""
+    thumb = content.get("thumbnail")
+    if isinstance(thumb, dict):
+        if thumb.get("originalUrl"):
+            image_url = str(thumb["originalUrl"])
+        elif isinstance(thumb.get("resolutions"), list) and thumb["resolutions"]:
+            first_res = thumb["resolutions"][0]
+            if isinstance(first_res, dict) and first_res.get("url"):
+                image_url = str(first_res["url"])
+
     label, score = score_text_sentiment(f"{title}. {summary}")
     return NewsArticle(
         title=title,
@@ -352,6 +418,7 @@ def _extract_news_item(raw_item: dict[str, Any]) -> NewsArticle | None:
         url=url,
         sentiment_label=label,
         sentiment_score=score,
+        image_url=image_url,
     )
 
 
@@ -516,6 +583,7 @@ def fetch_sector_news(sector: str = "ALL", count_per_source: int = 5, demo: bool
                 "publisher": f"{sec.title()} Demo Wire",
                 "published_at": "2026-12-02 16:45 UTC",
                 "url": "",
+                "image_url": "",
                 "sentiment_label": label,
                 "sentiment_score": score,
             })
@@ -565,6 +633,119 @@ def fetch_sector_news(sector: str = "ALL", count_per_source: int = 5, demo: bool
         "count": len(collected),
         "sector_summary": sector_summary,
         "articles": collected[:36],
+    }
+
+
+GLOBAL_EARTH_REGIONS: list[dict[str, Any]] = [
+    {"id": "INDIA", "country": "India", "flag": "IN", "index_ticker": "^NSEI", "index_name": "NIFTY 50", "lat": 21.0, "lon": 78.0, "news_tickers": ["^NSEI", "RELIANCE.NS", "HDFCBANK.NS"]},
+    {"id": "USA", "country": "United States", "flag": "US", "index_ticker": "^GSPC", "index_name": "S&P 500", "lat": 39.0, "lon": -98.0, "news_tickers": ["^GSPC", "NVDA", "AAPL"]},
+    {"id": "UK", "country": "United Kingdom", "flag": "UK", "index_ticker": "^FTSE", "index_name": "FTSE 100", "lat": 54.0, "lon": -2.0, "news_tickers": ["^FTSE", "AZN", "HSBC"]},
+    {"id": "EUROPE", "country": "Germany / EU", "flag": "EU", "index_ticker": "^GDAXI", "index_name": "DAX 40", "lat": 51.0, "lon": 10.5, "news_tickers": ["^GDAXI", "ASML", "SAP"]},
+    {"id": "JAPAN", "country": "Japan", "flag": "JP", "index_ticker": "^N225", "index_name": "Nikkei 225", "lat": 36.2, "lon": 138.2, "news_tickers": ["^N225", "SONY", "TM"]},
+    {"id": "CHINA", "country": "China / Hong Kong", "flag": "HK", "index_ticker": "^HSI", "index_name": "Hang Seng", "lat": 22.5, "lon": 114.2, "news_tickers": ["^HSI", "BABA", "TSM"]},
+    {"id": "KOREA", "country": "South Korea", "flag": "KR", "index_ticker": "^KS11", "index_name": "KOSPI", "lat": 36.5, "lon": 127.8, "news_tickers": ["^KS11", "EWY", "TSM"]},
+    {"id": "AUSTRALIA", "country": "Australia", "flag": "AU", "index_ticker": "^AXJO", "index_name": "ASX 200", "lat": -25.3, "lon": 133.8, "news_tickers": ["^AXJO", "BHP", "AUDUSD=X"]},
+    {"id": "MENA_GOLD", "country": "Middle East / Gold-Oil", "flag": "GL", "index_ticker": "GC=F", "index_name": "Gold & Energy", "lat": 25.2, "lon": 55.3, "news_tickers": ["GC=F", "CL=F", "GLD"]},
+    {"id": "CRYPTO_HUB", "country": "Global Crypto 24/7", "flag": "CR", "index_ticker": "BTC-USD", "index_name": "Bitcoin Index", "lat": 8.0, "lon": -28.0, "news_tickers": ["BTC-USD", "ETH-USD", "SOL-USD"]},
+]
+
+
+def _classify_boom_status(chg_pct: float) -> str:
+    if chg_pct >= 1.0:
+        return "BOOMING"
+    if chg_pct >= 0.2:
+        return "BULLISH"
+    if chg_pct <= -1.0:
+        return "SELLOFF"
+    if chg_pct <= -0.2:
+        return "COOLING"
+    return "FLAT"
+
+
+def fetch_global_earth_pulse(country_id: str = "INDIA", demo: bool = False) -> dict[str, Any]:
+    """Fetch live global market performance per region + country photo news."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    norm_country = (country_id or "INDIA").strip().upper()
+    region_ids = {r["id"] for r in GLOBAL_EARTH_REGIONS}
+    if norm_country not in region_ids:
+        norm_country = "INDIA"
+
+    def _fetch_region_quote(reg: dict[str, Any], idx: int) -> dict[str, Any]:
+        if demo:
+            chg = round(1.85 - idx * 0.35, 2)
+            px = round(1000.0 + idx * 450.0, 2)
+            return {
+                **reg,
+                "price": px,
+                "change_pct": chg,
+                "status": _classify_boom_status(chg),
+            }
+        try:
+            hist = yf.download(reg["index_ticker"], period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
+            close = hist["Close"]
+            if hasattr(close, "columns"):
+                close = close.iloc[:, 0]
+            close = close.dropna()
+            if len(close) >= 2:
+                last_px = float(close.iloc[-1])
+                prev_px = float(close.iloc[-2])
+                chg = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+                return {
+                    **reg,
+                    "price": round(last_px, 2),
+                    "change_pct": round(chg, 2),
+                    "status": _classify_boom_status(chg),
+                }
+        except Exception:
+            pass
+        return {**reg, "price": None, "change_pct": 0.0, "status": "FLAT"}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        regions = list(pool.map(lambda pair: _fetch_region_quote(pair[1], pair[0]), enumerate(GLOBAL_EARTH_REGIONS)))
+
+    booming_ranked = sorted(regions, key=lambda r: r["change_pct"], reverse=True)
+    selected_region = next((r for r in regions if r["id"] == norm_country), regions[0])
+
+    # Country-specific photo news
+    country_articles: list[dict[str, Any]] = []
+    if demo:
+        for i, tk in enumerate(selected_region["news_tickers"][:2]):
+            title = f"{selected_region['country']} ({selected_region['index_name']}) market update on {tk}"
+            summary = f"Institutional flows and macro positioning shape today's session in {selected_region['country']}."
+            lbl, sc = score_text_sentiment(title)
+            country_articles.append({
+                "title": title,
+                "summary": summary,
+                "publisher": f"{selected_region['country']} Markets Wire",
+                "published_at": "2026-12-07 16:30 UTC",
+                "url": "",
+                "image_url": "",
+                "sentiment_label": lbl,
+                "sentiment_score": sc,
+            })
+    else:
+        seen: set[str] = set()
+        for tk_sym in selected_region["news_tickers"]:
+            try:
+                raw_news = yf.Ticker(tk_sym).get_news(count=6, tab="news") or []
+                for item in raw_news:
+                    parsed = _extract_news_item(item)
+                    if parsed is None or parsed.title.lower() in seen:
+                        continue
+                    seen.add(parsed.title.lower())
+                    country_articles.append(asdict(parsed))
+            except Exception:
+                continue
+        # Prioritize articles with real photos first while keeping freshness
+        country_articles.sort(key=lambda a: (1 if a.get("image_url") else 0, a.get("published_at", "")), reverse=True)
+
+    return {
+        "updated_at": pd.Timestamp.now("UTC").strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "selected_country": selected_region,
+        "regions": regions,
+        "booming_leaderboard": booming_ranked[:5],
+        "photo_news": country_articles[:12],
     }
 
 

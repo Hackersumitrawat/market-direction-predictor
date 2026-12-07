@@ -93,8 +93,11 @@ def test_intraday_intervals_trade_plan_and_markets() -> None:
 
     assert {"INDIA", "NIFTY50", "GLOBAL", "CRYPTO", "FOREX", "METALS"}.issubset(set(TERMINAL_MARKETS.keys()))
     assert len(TERMINAL_MARKETS["NIFTY50"]) == 50
+    assert len(TERMINAL_MARKETS["INDIA"]) >= 30
+    assert len(TERMINAL_MARKETS["GLOBAL"]) >= 50
+    assert len(TERMINAL_MARKETS["CRYPTO"]) >= 20
     total_assets = sum(len(v) for v in TERMINAL_MARKETS.values())
-    assert total_assets >= 100
+    assert total_assets >= 150
 
     for tf in ("1m", "3m", "5m", "15m", "1h", "1d"):
         res = analyze_ticker("GC=F", interval=tf, horizon=1, slippage_bps=5.0, capital=25000.0, demo=True)
@@ -140,7 +143,8 @@ def test_brokers_strategies_tv_and_10y_backtest() -> None:
     })
     assert blocked.status_code == 400
 
-    # Paper execution succeeds and writes audit log
+    # Reset paper account and execute live-tracked paper trade
+    client.post("/api/paper/reset", json={"starting_capital": 100000.0})
     sim = client.post("/api/execute", json={
         "broker": "PAPER",
         "ticker": "^NSEI",
@@ -156,7 +160,28 @@ def test_brokers_strategies_tv_and_10y_backtest() -> None:
         "risk_pct": 1.0,
     })
     assert sim.status_code == 200
-    assert sim.json()["ticket"]["status"] == "FILLED (PAPER SIM)"
+    ticket = sim.json()["ticket"]
+    assert ticket["status"] == "FILLED (LIVE PAPER)"
+
+    port = client.get("/api/paper/portfolio?refresh=false&demo=true").json()
+    assert len(port["open_positions"]) == 1
+
+    closed = client.post("/api/paper/close", json={
+        "position_id": ticket["id"],
+        "exit_price": 25800.0,
+        "demo": True,
+    })
+    assert closed.status_code == 200
+    assert closed.json()["closed"]["realized_pnl"] > 0
+    assert closed.json()["portfolio"]["win_pct"] == 100.0
 
     logs = client.get("/api/executions").json()["items"]
     assert any(item["symbol"] == "NIFTY26DECFUT" for item in logs)
+
+    earth = client.get("/api/global-earth?country=USA&demo=true")
+    assert earth.status_code == 200
+    ep = earth.json()
+    assert ep["selected_country"]["id"] == "USA"
+    assert len(ep["regions"]) >= 10
+    assert len(ep["booming_leaderboard"]) == 5
+    assert len(ep["photo_news"]) >= 1

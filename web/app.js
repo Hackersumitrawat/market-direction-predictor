@@ -10,8 +10,16 @@ const state = {
   strategy: "CONFLUENCE_TREND_MOMENTUM",
   chartSource: "quant",
   tvKey: "",
+  chartFullscreen: false,
   broker: "PAPER",
   brokerStatus: null,
+  paperPortfolio: null,
+  earthCountry: "INDIA",
+  earthData: null,
+  earthRotLon: -75,
+  earthRotLat: 18,
+  earthSpin: true,
+  earthPins: [],
   chartBars: 220,
   capital: 100000,
   riskPct: 1.0,
@@ -972,6 +980,33 @@ function initEvents() {
   el("save-creds-btn").addEventListener("click", saveBrokerCreds);
   el("load-nfo-btn").addEventListener("click", loadZerodhaNfoContracts);
   el("execute-order-btn").addEventListener("click", submitQuantOrder);
+  el("quick-paper-btn").addEventListener("click", quickPaperSuggestion);
+  el("refresh-paper-btn").addEventListener("click", () => loadPaperPortfolio(true));
+  el("reset-paper-btn").addEventListener("click", resetPaperAccount);
+  el("fullscreen-chart-btn").addEventListener("click", toggleChartFullscreen);
+
+  el("earth-spin-btn").addEventListener("click", () => {
+    state.earthSpin = !state.earthSpin;
+    el("earth-spin-btn").textContent = state.earthSpin ? "⟳ AUTO-SPIN: ON" : "⟳ AUTO-SPIN: OFF";
+  });
+  el("earth-refresh-btn").addEventListener("click", () => loadGlobalEarth(state.earthCountry, true));
+  el("earth-load-index-btn").addEventListener("click", () => {
+    if (state.earthData && state.earthData.selected_country) {
+      const c = state.earthData.selected_country;
+      selectInstrument(c.index_ticker, null);
+      el("asset-header").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+  el("photo-modal-close").addEventListener("click", () => el("photo-modal").classList.add("hidden"));
+  el("photo-modal").addEventListener("click", (e) => {
+    if (e.target === el("photo-modal")) el("photo-modal").classList.add("hidden");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      el("photo-modal").classList.add("hidden");
+      if (state.chartFullscreen) toggleChartFullscreen();
+    }
+  });
 
   el("news-sector-tabs").addEventListener("click", (e) => {
     if (!e.target.matches("[data-news-sector]")) return;
@@ -1333,9 +1368,452 @@ async function submitQuantOrder() {
     if (!resp.ok) throw new Error(res.detail || "Order failed");
     setBanner(`Order ${res.ticket.id} (${res.ticket.broker} ${res.ticket.side} ${res.ticket.symbol}) -> ${res.ticket.status}`);
     await loadExecutions();
+    if (body.broker === "PAPER") await loadPaperPortfolio(false);
   } catch (err) {
     setBanner(`Execution error: ${err.message}`, true);
   }
+}
+
+async function quickPaperSuggestion() {
+  if (!state.data || !state.data.trade_plan) return;
+  const tp = state.data.trade_plan;
+  const side = tp.side === "SHORT" ? "SELL" : "BUY";
+  const body = {
+    broker: "PAPER",
+    ticker: state.selectedTicker,
+    side,
+    quantity: Math.max(0.0001, tp.recommended_units),
+    strategy: state.strategy,
+    entry_price: tp.entry_price,
+    stop_loss: tp.stop_loss,
+    take_profit: tp.take_profit_1,
+    risk_pct: state.riskPct,
+    tradingsymbol: state.selectedTicker,
+    exchange: state.selectedMarket === "INDIA" ? "NSE" : state.selectedMarket,
+    product: state.selectedMarket === "CRYPTO" ? "SPOT" : "MIS",
+    order_type: "MARKET",
+    confirm_live: false,
+  };
+  try {
+    const resp = await fetch("/api/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Paper trade failed");
+    setBanner(`Live Paper Position Opened: ${res.ticket.side} ${res.ticket.quantity} ${res.ticket.symbol} @ ${res.ticket.entry_price} (SL ${res.ticket.stop_loss} | TP ${res.ticket.take_profit})`);
+    await loadExecutions();
+    await loadPaperPortfolio(false);
+  } catch (err) {
+    setBanner(`Paper trade error: ${err.message}`, true);
+  }
+}
+
+async function loadPaperPortfolio(refresh = true) {
+  try {
+    const resp = await fetch(`/api/paper/portfolio?refresh=${refresh ? "true" : "false"}`);
+    const p = await resp.json();
+    state.paperPortfolio = p;
+
+    el("pp-equity").textContent = `${formatNum(p.total_equity, 2)} (${formatSignedPct(p.return_pct)})`;
+    const unrlEl = el("pp-unrl");
+    unrlEl.textContent = `${p.unrealized_pnl >= 0 ? "+" : ""}${formatNum(p.unrealized_pnl, 2)}`;
+    unrlEl.className = p.unrealized_pnl >= 0 ? "up-text" : "down-text";
+
+    const realEl = el("pp-real");
+    realEl.textContent = `${p.realized_pnl >= 0 ? "+" : ""}${formatNum(p.realized_pnl, 2)}`;
+    realEl.className = p.realized_pnl >= 0 ? "up-text" : "down-text";
+
+    el("pp-win").textContent = p.win_pct !== null
+      ? `${p.win_pct.toFixed(1)}% (${p.closed_trades_count})`
+      : `N/A (${p.closed_trades_count})`;
+
+    const tbody = el("paper-open-tbody");
+    const open = p.open_positions || [];
+    if (!open.length) {
+      tbody.innerHTML = `<tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE SUGGESTION</strong> above to test live!</td></tr>`;
+    } else {
+      tbody.innerHTML = "";
+      open.forEach((pos) => {
+        const sideCls = pos.side === "BUY" ? "up" : "down";
+        const pnlCls = pos.unrealized_pnl >= 0 ? "up-text" : "down-text";
+        const dec = pos.entry_price < 10 ? 4 : 2;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeHtml(pos.id)}</td>
+          <td><strong>${escapeHtml(pos.symbol)}</strong></td>
+          <td><span class="scanner-dir ${sideCls}">${escapeHtml(pos.side)}</span></td>
+          <td>${pos.quantity}</td>
+          <td>${formatNum(pos.entry_price, dec)}</td>
+          <td>${formatNum(pos.live_price, dec)}</td>
+          <td>${formatNum(pos.stop_loss, dec)} / ${formatNum(pos.take_profit, dec)}</td>
+          <td class="${pnlCls}">${pos.unrealized_pnl >= 0 ? "+" : ""}${formatNum(pos.unrealized_pnl, 2)} (${formatSignedPct(pos.unrealized_pnl_pct)})</td>
+          <td><button class="action-btn close-pos-btn" data-pos-id="${escapeHtml(pos.id)}">CLOSE @ LIVE</button></td>
+        `;
+        tr.querySelector(".close-pos-btn").addEventListener("click", () => closePaperPos(pos.id));
+        tbody.appendChild(tr);
+      });
+    }
+
+    if (p.newly_closed && p.newly_closed.length) {
+      await loadExecutions();
+    }
+  } catch {
+    // ignore background poll errors
+  }
+}
+
+async function closePaperPos(posId) {
+  try {
+    const resp = await fetch("/api/paper/close", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ position_id: posId }),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Close failed");
+    const c = res.closed;
+    setBanner(`Closed ${c.symbol} @ ${c.exit_price} | Realized P&L: ${c.realized_pnl >= 0 ? "+" : ""}${c.realized_pnl} (${c.realized_pnl_pct}%)`);
+    await loadPaperPortfolio(false);
+    await loadExecutions();
+  } catch (err) {
+    setBanner(`Close error: ${err.message}`, true);
+  }
+}
+
+async function resetPaperAccount() {
+  const cap = Number(el("capital-input").value) || 100000;
+  await fetch("/api/paper/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ starting_capital: cap }),
+  });
+  setBanner(`Paper trading account reset to ${formatNum(cap, 0)}.`);
+  await loadPaperPortfolio(false);
+  await loadExecutions();
+}
+
+function toggleChartFullscreen() {
+  const panel = el("price-chart-panel");
+  state.chartFullscreen = !state.chartFullscreen;
+  panel.classList.toggle("chart-fullscreen", state.chartFullscreen);
+  el("fullscreen-chart-btn").textContent = state.chartFullscreen ? "✕ EXIT FULLSCREEN" : "⛶ FULLSCREEN";
+
+  if (state.chartFullscreen && panel.requestFullscreen) {
+    panel.requestFullscreen().catch(() => {});
+  } else if (!state.chartFullscreen && document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+  // Force TradingView / Quant Canvas resize
+  state.tvKey = "";
+  setTimeout(() => renderActiveChartView(), 80);
+}
+
+/* Interactive 3D-Projected Global Earth & Country Photo News */
+const EARTH_CONTINENT_POLYS = [
+  // North America
+  [[68,-165],[70,-135],[60,-95],[48,-55],[25,-80],[15,-88],[20,-105],[35,-122],[55,-135],[68,-165]],
+  // South America
+  [[10,-75],[5,-52],[-8,-35],[-23,-42],[-52,-68],[-40,-73],[-15,-75],[10,-75]],
+  // Europe
+  [[36,-9],[44,-9],[51,2],[58,5],[70,25],[60,40],[45,38],[40,26],[37,14],[36,-9]],
+  // Africa
+  [[35,-6],[31,32],[12,48],[-10,40],[-34,20],[-18,12],[5,5],[15,-17],[35,-6]],
+  // Asia
+  [[42,28],[65,45],[72,100],[65,165],[45,142],[24,120],[10,104],[1,103],[8,77],[22,68],[28,48],[42,28]],
+  // Australia
+  [[-12,130],[-18,146],[-36,150],[-34,116],[-20,118],[-12,130]],
+];
+
+function projectGlobePoint(latDeg, lonDeg, rotLonDeg, rotLatDeg, cx, cy, r) {
+  const lat = (latDeg * Math.PI) / 180;
+  const lon = ((lonDeg + rotLonDeg) * Math.PI) / 180;
+  const tilt = (rotLatDeg * Math.PI) / 180;
+
+  const x = Math.cos(lat) * Math.sin(lon);
+  const y0 = Math.sin(lat);
+  const z0 = Math.cos(lat) * Math.cos(lon);
+
+  const y = y0 * Math.cos(tilt) - z0 * Math.sin(tilt);
+  const z = y0 * Math.sin(tilt) + z0 * Math.cos(tilt);
+
+  return { sx: cx + x * r, sy: cy - y * r, z };
+}
+
+function drawEarthGlobe() {
+  const canvas = el("earth-canvas");
+  if (!canvas) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const size = Math.max(240, Math.floor(rect.width));
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = size * dpr;
+  canvas.height = size * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size * 0.43;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Ocean Sphere
+  const grad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.15, cx, cy, r);
+  grad.addColorStop(0, "#122b47");
+  grad.addColorStop(0.65, "#091626");
+  grad.addColorStop(1, "#040911");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(0, 210, 255, 0.32)";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Graticule lines
+  ctx.strokeStyle = "rgba(0, 210, 255, 0.10)";
+  ctx.lineWidth = 0.8;
+  for (let lon = -150; lon <= 180; lon += 30) {
+    ctx.beginPath();
+    let started = false;
+    for (let lat = -85; lat <= 85; lat += 6) {
+      const p = projectGlobePoint(lat, lon, state.earthRotLon, state.earthRotLat, cx, cy, r);
+      if (p.z > 0) {
+        if (!started) { ctx.moveTo(p.sx, p.sy); started = true; }
+        else ctx.lineTo(p.sx, p.sy);
+      } else {
+        started = false;
+      }
+    }
+    ctx.stroke();
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    ctx.beginPath();
+    let started = false;
+    for (let lon = -180; lon <= 180; lon += 6) {
+      const p = projectGlobePoint(lat, lon, state.earthRotLon, state.earthRotLat, cx, cy, r);
+      if (p.z > 0) {
+        if (!started) { ctx.moveTo(p.sx, p.sy); started = true; }
+        else ctx.lineTo(p.sx, p.sy);
+      } else {
+        started = false;
+      }
+    }
+    ctx.stroke();
+  }
+
+  // Simplified continents
+  ctx.fillStyle = "rgba(38, 86, 128, 0.45)";
+  ctx.strokeStyle = "rgba(0, 210, 255, 0.32)";
+  ctx.lineWidth = 0.9;
+  EARTH_CONTINENT_POLYS.forEach((poly) => {
+    const visiblePts = poly.map(([la, lo]) => projectGlobePoint(la, lo, state.earthRotLon, state.earthRotLat, cx, cy, r));
+    if (visiblePts.filter((p) => p.z > -0.15).length < 3) return;
+    ctx.beginPath();
+    visiblePts.forEach((p, idx) => {
+      const clampX = cx + Math.max(-r, Math.min(r, p.sx - cx));
+      const clampY = cy + Math.max(-r, Math.min(r, p.sy - cy));
+      if (idx === 0) ctx.moveTo(clampX, clampY);
+      else ctx.lineTo(clampX, clampY);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // Country Market Pins
+  state.earthPins = [];
+  const regions = (state.earthData && state.earthData.regions) || [];
+  regions.forEach((reg) => {
+    const p = projectGlobePoint(reg.lat, reg.lon, state.earthRotLon, state.earthRotLat, cx, cy, r);
+    if (p.z <= 0.05) return;
+    const isSel = reg.id === state.earthCountry;
+    const col = reg.change_pct >= 0.2 ? "#00e676" : reg.change_pct <= -0.2 ? "#ff4d6d" : "#ff9f1c";
+
+    if (isSel) {
+      ctx.strokeStyle = "#00d2ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, 11, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, isSel ? 6 : 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = "bold 9.5px JetBrains Mono, monospace";
+    ctx.fillStyle = "#e6edf5";
+    ctx.fillText(`${reg.flag} ${reg.change_pct >= 0 ? "+" : ""}${reg.change_pct.toFixed(1)}%`, p.sx + 7, p.sy + 3);
+    state.earthPins.push({ id: reg.id, x: p.sx, y: p.sy });
+  });
+}
+
+function initEarthGlobe() {
+  const canvas = el("earth-canvas");
+  if (!canvas) return;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let moved = false;
+
+  const startDrag = (x, y) => { dragging = true; moved = false; lastX = x; lastY = y; };
+  const moveDrag = (x, y) => {
+    if (!dragging) return;
+    const dx = x - lastX;
+    const dy = y - lastY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    state.earthRotLon += dx * 0.45;
+    state.earthRotLat = Math.max(-55, Math.min(55, state.earthRotLat + dy * 0.35));
+    lastX = x;
+    lastY = y;
+    drawEarthGlobe();
+  };
+  const endDrag = (x, y) => {
+    if (!dragging) return;
+    dragging = false;
+    if (!moved) {
+      const rect = canvas.getBoundingClientRect();
+      const cx = x - rect.left;
+      const cy = y - rect.top;
+      let hit = null;
+      let minDist = 22;
+      state.earthPins.forEach((pin) => {
+        const d = Math.hypot(pin.x - cx, pin.y - cy);
+        if (d < minDist) { minDist = d; hit = pin.id; }
+      });
+      if (hit) loadGlobalEarth(hit, false);
+    }
+  };
+
+  canvas.addEventListener("mousedown", (e) => startDrag(e.clientX, e.clientY));
+  window.addEventListener("mousemove", (e) => moveDrag(e.clientX, e.clientY));
+  window.addEventListener("mouseup", (e) => endDrag(e.clientX, e.clientY));
+  canvas.addEventListener("touchstart", (e) => {
+    if (e.touches[0]) startDrag(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  canvas.addEventListener("touchmove", (e) => {
+    if (e.touches[0]) moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  canvas.addEventListener("touchend", (e) => {
+    if (e.changedTouches[0]) endDrag(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+  });
+
+  setInterval(() => {
+    if (state.earthSpin && !dragging && state.earthData) {
+      state.earthRotLon = (state.earthRotLon + 0.35) % 360;
+      drawEarthGlobe();
+    }
+  }, 60);
+}
+
+async function loadGlobalEarth(countryId = "INDIA", refresh = false) {
+  state.earthCountry = countryId;
+  try {
+    const resp = await fetch(`/api/global-earth?country=${encodeURIComponent(countryId)}&refresh=${refresh ? "true" : "false"}`);
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Globe error");
+    state.earthData = data;
+    el("earth-meta").textContent = `Updated ${data.updated_at} · Click any pin or country button to inspect market & photo news`;
+    renderGlobalEarthDetails(data);
+    drawEarthGlobe();
+  } catch (err) {
+    el("earth-meta").textContent = `Earth feed unavailable: ${err.message}`;
+  }
+}
+
+function openPhotoModal(article) {
+  el("photo-modal-title").textContent = article.title || "";
+  el("photo-modal-summary").textContent = article.summary || "Click below to read the full report.";
+  el("photo-modal-meta").textContent = `${article.publisher || "Wire"} · ${article.published_at || "Recent"}`;
+  const sent = el("photo-modal-sent");
+  sent.textContent = `${article.sentiment_label} (${article.sentiment_score >= 0 ? "+" : ""}${article.sentiment_score})`;
+  sent.className = `sent-tag ${article.sentiment_label === "BULLISH" ? "cond-bullish" : article.sentiment_label === "BEARISH" ? "cond-bearish" : "cond-neutral"}`;
+
+  const img = el("photo-modal-img");
+  if (article.image_url) {
+    img.src = safeHttpUrl(article.image_url);
+    img.style.display = "block";
+  } else {
+    img.style.display = "none";
+  }
+  const link = el("photo-modal-link");
+  const safe = safeHttpUrl(article.url);
+  if (safe) {
+    link.href = safe;
+    link.style.display = "inline-block";
+  } else {
+    link.style.display = "none";
+  }
+  el("photo-modal").classList.remove("hidden");
+}
+
+function renderGlobalEarthDetails(data) {
+  const pillsWrap = el("earth-country-pills");
+  pillsWrap.innerHTML = "";
+  (data.regions || []).forEach((reg) => {
+    const btn = document.createElement("button");
+    btn.className = `earth-pill ${reg.id === data.selected_country.id ? "active" : ""}`;
+    const cls = reg.change_pct >= 0 ? "up-text" : "down-text";
+    btn.innerHTML = `${escapeHtml(reg.flag)} ${escapeHtml(reg.country)} <span class="${cls}">${formatSignedPct(reg.change_pct)}</span>`;
+    btn.addEventListener("click", () => loadGlobalEarth(reg.id, false));
+    pillsWrap.appendChild(btn);
+  });
+
+  const boomWrap = el("boom-cards");
+  boomWrap.innerHTML = "";
+  (data.booming_leaderboard || []).forEach((reg, idx) => {
+    const card = document.createElement("div");
+    card.className = "boom-card";
+    const cls = reg.change_pct >= 0 ? "up-text" : "down-text";
+    card.innerHTML = `
+      <span class="amber">#${idx + 1}</span>
+      <strong>${escapeHtml(reg.country)}</strong>
+      <span>${escapeHtml(reg.index_name)}</span>
+      <strong class="${cls}">${formatSignedPct(reg.change_pct)}</strong>
+      <span class="watch-mkt">${escapeHtml(reg.status)}</span>
+    `;
+    card.addEventListener("click", () => loadGlobalEarth(reg.id, false));
+    boomWrap.appendChild(card);
+  });
+
+  const sel = data.selected_country;
+  el("earth-country-badge").textContent = sel.flag;
+  el("earth-country-name").textContent = `${sel.country} · ${sel.index_name} (${sel.index_ticker})`;
+  const pxStr = sel.price !== null ? formatNum(sel.price, 2) : "N/A";
+  el("earth-country-price").innerHTML = `${pxStr} · <strong class="${sel.change_pct >= 0 ? "up-text" : "down-text"}">${formatSignedPct(sel.change_pct)} (${escapeHtml(sel.status)})</strong>`;
+
+  const grid = el("photo-news-grid");
+  const photos = data.photo_news || [];
+  if (!photos.length) {
+    grid.innerHTML = `<div class="scanner-empty">No recent photo news returned for ${escapeHtml(sel.country)}.</div>`;
+    return;
+  }
+  grid.innerHTML = "";
+  photos.forEach((art) => {
+    const card = document.createElement("article");
+    card.className = "photo-card";
+    const safeImg = safeHttpUrl(art.image_url);
+    const thumbHtml = safeImg
+      ? `<img class="photo-thumb" src="${safeImg}" alt="" loading="lazy" />`
+      : `<div class="photo-thumb-fallback">${escapeHtml(sel.country.toUpperCase())} MARKET WIRE</div>`;
+    const tagCls = art.sentiment_label === "BULLISH" ? "cond-bullish" : art.sentiment_label === "BEARISH" ? "cond-bearish" : "cond-neutral";
+    card.innerHTML = `
+      ${thumbHtml}
+      <div class="photo-card-body">
+        <div class="news-item-top">
+          <span class="news-meta">${escapeHtml(art.publisher)}</span>
+          <span class="sent-tag ${tagCls}">${escapeHtml(art.sentiment_label)}</span>
+        </div>
+        <div class="photo-card-title">${escapeHtml(art.title)}</div>
+      </div>
+    `;
+    card.addEventListener("click", () => openPhotoModal(art));
+    grid.appendChild(card);
+  });
 }
 
 async function boot() {
@@ -1344,13 +1822,21 @@ async function boot() {
     updateClock();
     tickLiveNews();
   }, 1000);
+  setInterval(() => {
+    if (state.paperPortfolio && state.paperPortfolio.open_positions && state.paperPortfolio.open_positions.length > 0) {
+      loadPaperPortfolio(true);
+    }
+  }, 15_000);
   initEvents();
   attachChartInteractions();
+  initEarthGlobe();
   await loadMarkets();
   loadTickerStrip();
   loadSectorNews(false);
+  loadGlobalEarth("INDIA", false);
   loadBrokerStatus();
   loadExecutions();
+  loadPaperPortfolio(false);
   await selectInstrument("^NSEI", "INDIA");
 }
 

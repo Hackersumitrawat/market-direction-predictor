@@ -15,25 +15,36 @@ from pydantic import BaseModel, Field
 import yfinance as yf
 
 from brokers import (
+    close_paper_position,
     execute_quant_order,
     fetch_coindcx_candles,
     get_broker_status,
     get_execution_log,
+    get_paper_portfolio,
+    reset_paper_portfolio,
     update_broker_credentials,
     zerodha_fetch_nfo_contracts,
 )
 from predictor import default_period_for_interval, normalize_interval
-from quant_engine import TERMINAL_MARKETS, _infer_market_and_name, analyze_ticker, fetch_sector_news
+from quant_engine import (
+    TERMINAL_MARKETS,
+    _infer_market_and_name,
+    analyze_ticker,
+    fetch_global_earth_pulse,
+    fetch_sector_news,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 
-app = FastAPI(title="Antigravity Quant Terminal", version="2.1.0")
+app = FastAPI(title="Antigravity Quant Terminal", version="2.2.0")
 
 # Dynamic TTL cache: 30s for live intraday charts, 180s for daily charts.
 _ANALYSIS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _NEWS_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 _NEWS_TTL_SEC = 10.0
+_EARTH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_EARTH_TTL_SEC = 25.0
 _STRIP_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _STRIP_TTL_SEC = 60.0
 
@@ -461,6 +472,54 @@ def execute_order(req: ExecuteOrderRequest) -> dict[str, Any]:
 @app.get("/api/executions")
 def list_executions() -> dict[str, Any]:
     return {"items": get_execution_log()}
+
+
+class PaperCloseRequest(BaseModel):
+    position_id: str
+    exit_price: float | None = Field(default=None, gt=0.0)
+    demo: bool = False
+
+
+class PaperResetRequest(BaseModel):
+    starting_capital: float = Field(default=100_000.0, ge=1000.0)
+
+
+@app.get("/api/paper/portfolio")
+def paper_portfolio(
+    refresh: bool = Query(default=True),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    return get_paper_portfolio(refresh_prices=refresh, demo=demo)
+
+
+@app.post("/api/paper/close")
+def paper_close(req: PaperCloseRequest) -> dict[str, Any]:
+    try:
+        return close_paper_position(position_id=req.position_id, exit_price=req.exit_price, demo=req.demo)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/paper/reset")
+def paper_reset(req: PaperResetRequest) -> dict[str, Any]:
+    return reset_paper_portfolio(starting_capital=req.starting_capital)
+
+
+@app.get("/api/global-earth")
+def global_earth(
+    country: str = Query(default="INDIA"),
+    refresh: bool = Query(default=False),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    key = (country.strip().upper(), demo)
+    now = time.time()
+    if not refresh and key in _EARTH_CACHE:
+        cached_at, payload = _EARTH_CACHE[key]
+        if now - cached_at < _EARTH_TTL_SEC:
+            return payload
+    payload = fetch_global_earth_pulse(country_id=country, demo=demo)
+    _EARTH_CACHE[key] = (now, payload)
+    return payload
 
 
 if WEB_DIR.exists():
