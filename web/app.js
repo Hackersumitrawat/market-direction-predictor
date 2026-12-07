@@ -6,6 +6,12 @@ const state = {
   selectedMarket: "INDIA",
   interval: "1d",
   horizon: 1,
+  period: "5y",
+  strategy: "CONFLUENCE_TREND_MOMENTUM",
+  chartSource: "quant",
+  tvKey: "",
+  broker: "PAPER",
+  brokerStatus: null,
   chartBars: 220,
   capital: 100000,
   riskPct: 1.0,
@@ -171,6 +177,8 @@ async function selectInstrument(ticker, market = null, refresh = false) {
       ticker: state.selectedTicker,
       horizon: String(state.horizon),
       interval: state.interval,
+      period: state.period,
+      strategy: state.strategy,
       capital: String(state.capital),
       risk_pct: String(state.riskPct),
       slippage_bps: String(state.slippageBps),
@@ -260,8 +268,78 @@ function renderAnalysis(d) {
 
   renderFactors(d);
   renderNews(d.news);
-  drawPriceChart();
+  syncExecTicketFromAnalysis(d);
+  renderActiveChartView();
   drawEquityChart();
+}
+
+function tvIntervalFor(iv) {
+  const map = { "1m": "1", "3m": "3", "5m": "5", "15m": "15", "1h": "60", "1d": "D", "1wk": "W" };
+  return map[iv] || "D";
+}
+
+function renderActiveChartView() {
+  const quantWrap = el("quant-chart-wrap");
+  const tvWrap = el("tv-chart-wrap");
+  quantWrap.classList.toggle("hidden", state.chartSource === "tv");
+  tvWrap.classList.toggle("hidden", state.chartSource === "quant");
+
+  if (state.chartSource !== "tv") {
+    drawPriceChart();
+  }
+  if (state.chartSource !== "quant" && state.data) {
+    renderTradingViewChart(state.data.tradingview_symbol || state.selectedTicker, state.interval);
+  }
+}
+
+function renderTradingViewChart(tvSymbol, interval) {
+  const key = `${tvSymbol}::${interval}`;
+  if (state.tvKey === key && el("tv_chart_container").children.length > 0) {
+    return;
+  }
+  state.tvKey = key;
+  const box = el("tv_chart_container");
+  box.innerHTML = "";
+  if (typeof window.TradingView === "undefined" || !window.TradingView.widget) {
+    box.innerHTML = `<div class="scanner-empty">TradingView widget blocked or offline. Use QUANT CHART view.</div>`;
+    return;
+  }
+  new window.TradingView.widget({
+    container_id: "tv_chart_container",
+    autosize: true,
+    symbol: tvSymbol,
+    interval: tvIntervalFor(interval),
+    timezone: "Asia/Kolkata",
+    theme: "dark",
+    style: "1",
+    locale: "en",
+    enable_publishing: false,
+    allow_symbol_change: true,
+    studies: ["MACD@tv-basicstudies", "RSI@tv-basicstudies", "MASimple@tv-basicstudies"],
+  });
+}
+
+function syncExecTicketFromAnalysis(d) {
+  const tp = d.trade_plan;
+  el("exec-side").value = tp.side === "SHORT" ? "SELL" : "BUY";
+  el("exec-qty").value = Math.max(0.0001, tp.recommended_units);
+
+  if (state.broker === "COINDCX" || (state.broker === "PAPER" && d.market === "CRYPTO")) {
+    el("exec-exchange").value = "COINDCX";
+    el("exec-product").value = "SPOT";
+    el("exec-symbol").value = d.coindcx_pair || `B-${d.ticker.split("-")[0]}_USDT`;
+  } else if (state.broker === "ZERODHA" || (state.broker === "PAPER" && d.market === "INDIA")) {
+    el("exec-exchange").value = d.zerodha_exchange || "NSE";
+    el("exec-product").value = d.zerodha_exchange === "NFO" ? "NRML" : "MIS";
+    el("exec-symbol").value = d.ticker.endsWith(".NS") ? d.ticker.slice(0, -3) : (d.zerodha_symbol_hint || d.ticker);
+    if (d.market === "INDIA" && !d.ticker.startsWith("^")) {
+      el("exec-qty").value = Math.max(1, Math.round(tp.recommended_units));
+    }
+  } else {
+    el("exec-exchange").value = "NSE";
+    el("exec-product").value = "MIS";
+    el("exec-symbol").value = d.ticker;
+  }
 }
 
 function renderTradePlan(tp, pxPrefix, decimals, slippageBps) {
@@ -856,6 +934,45 @@ function initEvents() {
     selectInstrument(state.selectedTicker, state.selectedMarket);
   });
 
+  el("strategy-select").addEventListener("change", (e) => {
+    state.strategy = e.target.value;
+    selectInstrument(state.selectedTicker, state.selectedMarket);
+  });
+
+  document.querySelectorAll("[data-period]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-period]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.period = btn.dataset.period;
+      selectInstrument(state.selectedTicker, state.selectedMarket);
+      if (state.scannerOpen) runMarketScan(false);
+    });
+  });
+
+  el("chart-source-group").addEventListener("click", (e) => {
+    if (!e.target.matches("[data-chart-src]")) return;
+    el("chart-source-group").querySelectorAll("[data-chart-src]").forEach((b) => b.classList.remove("active"));
+    e.target.classList.add("active");
+    state.chartSource = e.target.dataset.chartSrc;
+    renderActiveChartView();
+  });
+
+  el("broker-select-group").addEventListener("click", (e) => {
+    if (!e.target.matches("[data-broker]")) return;
+    el("broker-select-group").querySelectorAll("[data-broker]").forEach((b) => b.classList.remove("active"));
+    e.target.classList.add("active");
+    state.broker = e.target.dataset.broker;
+    if (state.data) syncExecTicketFromAnalysis(state.data);
+  });
+
+  el("toggle-creds-btn").addEventListener("click", () => {
+    el("creds-drawer").classList.toggle("hidden");
+  });
+
+  el("save-creds-btn").addEventListener("click", saveBrokerCreds);
+  el("load-nfo-btn").addEventListener("click", loadZerodhaNfoContracts);
+  el("execute-order-btn").addEventListener("click", submitQuantOrder);
+
   el("news-sector-tabs").addEventListener("click", (e) => {
     if (!e.target.matches("[data-news-sector]")) return;
     el("news-sector-tabs").querySelectorAll("[data-news-sector]").forEach((b) => b.classList.remove("active"));
@@ -931,6 +1048,7 @@ async function runMarketScan(refresh = false) {
       market: state.scanMarket,
       horizon: String(state.horizon),
       interval: state.interval,
+      period: state.period,
       slippage_bps: String(state.slippageBps),
       refresh: refresh ? "true" : "false",
     });
@@ -1085,6 +1203,141 @@ function tickLiveNews() {
   el("sector-news-timer").textContent = `LIVE FEED · UPDATED ${stamp} · REFRESH IN ${state.newsCountdown}s`;
 }
 
+async function loadBrokerStatus() {
+  try {
+    const resp = await fetch("/api/brokers/status");
+    const st = await resp.json();
+    state.brokerStatus = st;
+    const cdxStr = st.coindcx.connected ? "CoinDCX: LIVE" : "CoinDCX: Needs Key";
+    const zdStr = st.zerodha.connected ? "Zerodha: LIVE" : "Zerodha: Needs Login";
+    el("broker-status-line").textContent = `Paper Sim: READY · ${cdxStr} · ${zdStr}`;
+    const loginLink = el("kite-login-link");
+    if (st.zerodha.login_url) {
+      loginLink.href = st.zerodha.login_url;
+      loginLink.classList.remove("hidden");
+    } else {
+      loginLink.classList.add("hidden");
+    }
+  } catch {
+    el("broker-status-line").textContent = "Broker status check failed";
+  }
+}
+
+async function saveBrokerCreds() {
+  const payload = {
+    coindcx_api_key: el("cdx-key-input").value || null,
+    coindcx_api_secret: el("cdx-secret-input").value || null,
+    zerodha_api_key: el("kite-key-input").value || null,
+    zerodha_api_secret: el("kite-secret-input").value || null,
+    zerodha_request_token: el("kite-req-token-input").value || null,
+    zerodha_access_token: el("kite-access-token-input").value || null,
+  };
+  el("creds-feedback").textContent = "Saving session credentials...";
+  try {
+    const resp = await fetch("/api/brokers/credentials", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Failed to save credentials");
+    await loadBrokerStatus();
+    el("creds-feedback").textContent = "Session credentials saved cleanly (RAM only).";
+  } catch (err) {
+    el("creds-feedback").textContent = `Credential error: ${err.message}`;
+  }
+}
+
+async function loadZerodhaNfoContracts() {
+  const strip = el("nfo-strip");
+  strip.classList.remove("hidden");
+  const underlying = state.selectedTicker.includes("BANK") ? "BANKNIFTY" : "NIFTY";
+  strip.innerHTML = `<span class="tape-loading">Loading ${underlying} NFO contracts from Zerodha Kite...</span>`;
+  try {
+    const resp = await fetch(`/api/brokers/zerodha/nfo-contracts?underlying=${underlying}&limit=20`);
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Unable to load NFO contracts");
+    strip.innerHTML = data.contracts.map((c) => `
+      <button class="nfo-chip" data-nfo-sym="${escapeHtml(c.tradingsymbol)}" data-nfo-lot="${c.lot_size}">
+        ${escapeHtml(c.tradingsymbol)} · Lot ${c.lot_size} · ${escapeHtml(c.expiry)}
+      </button>
+    `).join("");
+    strip.querySelectorAll(".nfo-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        el("exec-exchange").value = "NFO";
+        el("exec-product").value = "NRML";
+        el("exec-symbol").value = btn.dataset.nfoSym;
+        el("exec-qty").value = btn.dataset.nfoLot;
+      });
+    });
+  } catch (err) {
+    strip.innerHTML = `<span class="down-text">${escapeHtml(err.message)} — Connect Zerodha API Key + Access Token in ⚙ API KEYS first.</span>`;
+  }
+}
+
+async function loadExecutions() {
+  try {
+    const resp = await fetch("/api/executions");
+    const data = await resp.json();
+    const tbody = el("exec-log-tbody");
+    const items = data.items || [];
+    if (!items.length) return;
+    tbody.innerHTML = items.map((t) => {
+      const sideCls = t.side === "BUY" ? "up" : "down";
+      return `
+        <tr>
+          <td>${escapeHtml(t.id)}</td>
+          <td>${escapeHtml(t.broker)} (${escapeHtml(t.product)})</td>
+          <td>${escapeHtml(t.strategy)}</td>
+          <td>${escapeHtml(t.symbol)}</td>
+          <td><span class="scanner-dir ${sideCls}">${escapeHtml(t.side)}</span></td>
+          <td>${escapeHtml(t.quantity)}</td>
+          <td>${t.entry_price} / SL ${t.stop_loss} / TP ${t.take_profit}</td>
+          <td class="cyan">${escapeHtml(t.status)}</td>
+        </tr>
+      `;
+    }).join("");
+  } catch {
+    // ignore
+  }
+}
+
+async function submitQuantOrder() {
+  const tp = state.data ? state.data.trade_plan : null;
+  if (!tp) return;
+  const confirmLive = el("exec-arm-live").checked;
+  const body = {
+    broker: state.broker,
+    ticker: state.selectedTicker,
+    side: el("exec-side").value,
+    quantity: Number(el("exec-qty").value),
+    strategy: state.strategy,
+    entry_price: tp.entry_price,
+    stop_loss: tp.stop_loss,
+    take_profit: tp.take_profit_1,
+    risk_pct: state.riskPct,
+    tradingsymbol: el("exec-symbol").value.trim() || null,
+    exchange: el("exec-exchange").value,
+    product: el("exec-product").value,
+    order_type: el("exec-order-type").value,
+    coindcx_quote: el("exec-symbol").value.trim().endsWith("INR") ? "INR" : "USDT",
+    confirm_live: confirmLive,
+  };
+  try {
+    const resp = await fetch("/api/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Order failed");
+    setBanner(`Order ${res.ticket.id} (${res.ticket.broker} ${res.ticket.side} ${res.ticket.symbol}) -> ${res.ticket.status}`);
+    await loadExecutions();
+  } catch (err) {
+    setBanner(`Execution error: ${err.message}`, true);
+  }
+}
+
 async function boot() {
   updateClock();
   setInterval(() => {
@@ -1096,6 +1349,8 @@ async function boot() {
   await loadMarkets();
   loadTickerStrip();
   loadSectorNews(false);
+  loadBrokerStatus();
+  loadExecutions();
   await selectInstrument("^NSEI", "INDIA");
 }
 

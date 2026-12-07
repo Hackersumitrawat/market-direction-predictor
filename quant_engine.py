@@ -561,7 +561,7 @@ def fetch_sector_news(sector: str = "ALL", count_per_source: int = 5, demo: bool
     collected.sort(key=lambda a: a.get("published_at", ""), reverse=True)
     return {
         "sector": norm_sector,
-        "updated_at": pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "updated_at": pd.Timestamp.now("UTC").strftime("%Y-%m-%d %H:%M:%S UTC"),
         "count": len(collected),
         "sector_summary": sector_summary,
         "articles": collected[:36],
@@ -771,6 +771,50 @@ def _simulate_oos_trade_markers(
     return trades[-25:]
 
 
+QUANT_STRATEGIES = {
+    "CONFLUENCE_TREND_MOMENTUM",
+    "MEAN_REVERSION_VWAP_RSI",
+    "BREAKOUT_VOLATILITY_SQUEEZE",
+}
+
+TV_EXACT_MAP: dict[str, str] = {
+    "^NSEI": "NSE:NIFTY",
+    "^BSESN": "BSE:SENSEX",
+    "^NSEBANK": "NSE:BANKNIFTY",
+    "^GSPC": "SP:SPX",
+    "^IXIC": "NASDAQ:IXIC",
+    "^DJI": "DJ:DJI",
+    "GC=F": "OANDA:XAUUSD",
+    "SI=F": "OANDA:XAGUSD",
+    "GLD": "AMEX:GLD",
+    "SLV": "AMEX:SLV",
+    "USDINR=X": "FX_IDC:USDINR",
+    "EURINR=X": "FX_IDC:EURINR",
+    "EURUSD=X": "FX:EURUSD",
+    "GBPUSD=X": "FX:GBPUSD",
+    "USDJPY=X": "FX:USDJPY",
+    "AUDUSD=X": "FX:AUDUSD",
+    "DX-Y.NYB": "TVC:DXY",
+    "BRK-B": "NYSE:BRK.B",
+}
+
+
+def map_to_tradingview_symbol(ticker: str) -> str:
+    """Convert Yahoo Finance ticker into a TradingView chart symbol."""
+    up = ticker.strip().upper()
+    if up in TV_EXACT_MAP:
+        return TV_EXACT_MAP[up]
+    if up.endswith(".NS"):
+        return f"NSE:{up[:-3]}"
+    if up.endswith(".BO"):
+        return f"BSE:{up[:-3]}"
+    if up.endswith("-USD"):
+        return f"BINANCE:{up[:-4]}USDT"
+    if up.endswith("=X"):
+        return f"FX:{up[:-2]}"
+    return up
+
+
 def _build_trade_plan(
     direction: str,
     predicted_win_pct: float,
@@ -785,8 +829,12 @@ def _build_trade_plan(
     capital: float,
     conf_threshold: float,
     risk_pct: float = 1.0,
+    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
 ) -> dict[str, Any]:
-    """Evaluate institutional confluence rules + ATR/Quarter-Kelly risk management."""
+    """Evaluate institutional quant strategy rules + ATR/Quarter-Kelly risk management."""
+    norm_strat = strategy.strip().upper()
+    if norm_strat not in QUANT_STRATEGIES:
+        norm_strat = "CONFLUENCE_TREND_MOMENTUM"
     is_buy = direction == "UP"
     atr_step = max(float(factors["atr14"]) * math.sqrt(max(1, horizon)), last_close * 0.002)
     sl_dist = 1.5 * atr_step
@@ -843,20 +891,41 @@ def _build_trade_plan(
         "detail": f"Unseen test accuracy is {eff_oos:.1f}% (needs ≥ 50.0% to avoid overfit edge).",
     })
 
-    # 4. Trend / ADX / EMA Alignment
+    # 4. Strategy-Specific Setup Check
     ema_bull = factors["ema9"] >= factors["ema21"]
     di_bull = factors["di_plus"] >= factors["di_minus"]
     adx_ok = factors["adx14"] >= 14.0
-    aligned = (ema_bull or di_bull) if is_buy else ((not ema_bull) or (not di_bull))
-    c4_pass = adx_ok and aligned
-    checks.append({
-        "rule": "Trend & ADX Regime",
-        "status": "PASS" if c4_pass else ("WARN" if adx_ok or aligned else "FAIL"),
-        "detail": f"ADX {factors['adx14']} | EMA9 {'>' if ema_bull else '<'} EMA21 | VWAP dist {factors['dist_vwap_pct']:+.2f}%.",
-    })
+    rsi = factors["rsi14"]
+    bb_pos = factors["bb_pos_pct"]
+    vol_ratio = factors["volume_ratio_20d"]
+
+    if norm_strat == "MEAN_REVERSION_VWAP_RSI":
+        reversion_ok = (bb_pos <= 42.0 or factors["dist_vwap_pct"] <= 0.0) if is_buy else (bb_pos >= 58.0 or factors["dist_vwap_pct"] >= 0.0)
+        c4_pass = reversion_ok
+        checks.append({
+            "rule": "VWAP / BB Mean Reversion",
+            "status": "PASS" if c4_pass else "WARN",
+            "detail": f"BB %B {bb_pos}% | VWAP dist {factors['dist_vwap_pct']:+.2f}% | RSI {rsi}.",
+        })
+    elif norm_strat == "BREAKOUT_VOLATILITY_SQUEEZE":
+        mom_aligned = ema_bull if is_buy else (not ema_bull)
+        vol_ok = vol_ratio >= 1.0 or factors["adx14"] >= 18.0
+        c4_pass = mom_aligned and vol_ok
+        checks.append({
+            "rule": "Volatility Squeeze & Vol",
+            "status": "PASS" if c4_pass else ("WARN" if mom_aligned or vol_ok else "FAIL"),
+            "detail": f"Vol {vol_ratio}x | BB Width {factors['bb_width_pct']}% | ADX {factors['adx14']}.",
+        })
+    else:
+        aligned = (ema_bull or di_bull) if is_buy else ((not ema_bull) or (not di_bull))
+        c4_pass = adx_ok and aligned
+        checks.append({
+            "rule": "Trend & ADX Regime",
+            "status": "PASS" if c4_pass else ("WARN" if adx_ok or aligned else "FAIL"),
+            "detail": f"ADX {factors['adx14']} | EMA9 {'>' if ema_bull else '<'} EMA21 | VWAP dist {factors['dist_vwap_pct']:+.2f}%.",
+        })
 
     # 5. Oscillator Exhaustion Guard
-    rsi = factors["rsi14"]
     c5_pass = (rsi <= 76.0) if is_buy else (rsi >= 24.0)
     checks.append({
         "rule": "RSI Exhaustion Guard",
@@ -888,6 +957,7 @@ def _build_trade_plan(
 
     return {
         "decision": decision,
+        "strategy": norm_strat,
         "side": "BUY" if is_buy else "SHORT",
         "score": f"{passed}/6",
         "passed_checks": passed,
@@ -922,6 +992,7 @@ def analyze_ticker(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
+    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
     conf_threshold: float = 0.55,
     demo: bool = False,
     random_state: int = 42,
@@ -942,12 +1013,16 @@ def analyze_ticker(
 
     if demo:
         seed = abs(hash(f"{clean_ticker}:{norm_interval}")) % 10_000
-        n_bars = 1260 if norm_interval == "1d" else 650
+        if norm_interval == "1d":
+            n_bars = 2500 if effective_period in {"10y", "max"} else (1750 if effective_period == "7y" else 1260)
+        else:
+            n_bars = 650
         ohlcv = generate_synthetic_ohlcv(seed=seed, n_days=n_bars, start_price=150.0, interval=norm_interval)
     else:
         ohlcv = fetch_ohlcv(clean_ticker, period=effective_period, interval=norm_interval)
-        if len(ohlcv) > 1500:
-            ohlcv = ohlcv.tail(1500).copy()
+        max_bars = 3000 if norm_interval in {"1d", "1wk"} else 1500
+        if len(ohlcv) > max_bars:
+            ohlcv = ohlcv.tail(max_bars).copy()
 
     X, y, fwd_ret, latest_row = build_features(ohlcv, horizon=horizon, interval=norm_interval)
 
@@ -1083,6 +1158,7 @@ def analyze_ticker(
         capital=acct_capital,
         conf_threshold=conf_threshold,
         risk_pct=risk_pct,
+        strategy=strategy,
     )
 
     if direction == "UP" and news["condition"] == "BULLISH":
@@ -1159,10 +1235,18 @@ def analyze_ticker(
         for i in eq_indices
     ]
 
+    from brokers import map_ticker_to_coindcx_pair, map_ticker_to_zerodha_symbol
+
+    z_exch, z_sym = map_ticker_to_zerodha_symbol(clean_ticker)
     return {
         "ticker": clean_ticker,
         "name": display_name,
         "market": resolved_market,
+        "tradingview_symbol": map_to_tradingview_symbol(clean_ticker),
+        "coindcx_pair": map_ticker_to_coindcx_pair(clean_ticker) if resolved_market == "CRYPTO" else "",
+        "zerodha_exchange": z_exch if resolved_market == "INDIA" else "",
+        "zerodha_symbol_hint": z_sym if resolved_market == "INDIA" else "",
+        "strategy": trade_plan["strategy"],
         "as_of_date": as_of_date,
         "last_close": round(last_close, 4),
         "daily_change_pct": round(daily_change_pct, 2),

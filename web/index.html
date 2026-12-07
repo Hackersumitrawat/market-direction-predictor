@@ -11,6 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
 </head>
 <body>
   <div class="terminal-shell">
@@ -50,6 +51,13 @@
           <button class="seg-btn active" data-horizon="1">1</button>
           <button class="seg-btn" data-horizon="3">3</button>
           <button class="seg-btn" data-horizon="5">5</button>
+        </div>
+        <div class="horizon-switch" id="period-group" title="Backtest Lookback Years (5-10Y Nifty / 3-5Y+ Crypto)">
+          <span class="ctrl-label">BT</span>
+          <button class="seg-btn" data-period="3y">3Y</button>
+          <button class="seg-btn active" data-period="5y">5Y</button>
+          <button class="seg-btn" data-period="7y">7Y</button>
+          <button class="seg-btn" data-period="10y">10Y</button>
         </div>
         <button class="scan-launch-btn" id="toggle-scanner-btn" title="Scan India, Nifty 50, Global, Crypto, FX & Metals">⚡ SCANNER</button>
         <button class="action-btn" id="refresh-btn" title="Bypass cache & recompute">↻</button>
@@ -171,7 +179,14 @@
         <!-- TAKE TRADE OR NOT + Risk Management Banner -->
         <section class="trade-decision-box" id="trade-decision-box">
           <div class="decision-left">
-            <div class="kpi-label">TRADE EXECUTION ENGINE (CONFLUENCE + RISK FILTER)</div>
+            <div class="kpi-label">QUANT STRATEGY &amp; TRADE EXECUTION ENGINE</div>
+            <div class="strategy-select-row">
+              <select class="scanner-select" id="strategy-select" aria-label="Quant Trading Strategy">
+                <option value="CONFLUENCE_TREND_MOMENTUM">Strategy: Confluence Trend + Momentum (ADX/EMA/VWAP)</option>
+                <option value="MEAN_REVERSION_VWAP_RSI">Strategy: Mean Reversion (VWAP + Bollinger + RSI)</option>
+                <option value="BREAKOUT_VOLATILITY_SQUEEZE">Strategy: Volatility Squeeze + Volume Breakout</option>
+              </select>
+            </div>
             <div class="decision-hero">
               <span class="decision-badge" id="trade-decision-badge">--</span>
               <span class="decision-score" id="trade-decision-score">--/6</span>
@@ -192,6 +207,112 @@
             <label>RISK % <input type="number" id="risk-pct-input" value="1.0" min="0.25" max="5.0" step="0.25" /></label>
             <label>SLIPPAGE (BPS) <input type="number" id="slippage-input" value="4" min="0" max="100" step="1" /></label>
             <button class="action-btn" id="apply-risk-btn">APPLY</button>
+          </div>
+        </section>
+
+        <!-- Broker Trade Execution & Connectors (Paper / CoinDCX / Zerodha Nifty & F&O) -->
+        <section class="panel-box broker-panel" id="broker-panel">
+          <div class="panel-head chart-head-wrap">
+            <div>
+              <span class="panel-title">QUANT TRADE EXECUTION · COINDCX (CRYPTO) &amp; ZERODHA KITE (NIFTY INTRADAY / F&amp;O)</span>
+              <span class="panel-meta" id="broker-status-line">Paper Sim Ready · CoinDCX &amp; Zerodha API Connectors</span>
+            </div>
+            <div class="overlay-toggles">
+              <div class="scanner-group" id="broker-select-group">
+                <button class="seg-btn active" data-broker="PAPER">PAPER SIM</button>
+                <button class="seg-btn" data-broker="COINDCX">COINDCX (CRYPTO)</button>
+                <button class="seg-btn" data-broker="ZERODHA">ZERODHA (NIFTY / F&amp;O)</button>
+              </div>
+              <button class="action-btn" id="toggle-creds-btn">⚙ API KEYS</button>
+            </div>
+          </div>
+
+          <!-- Optional Session Broker Credentials Drawer -->
+          <div class="creds-drawer hidden" id="creds-drawer">
+            <div class="creds-grid">
+              <div class="creds-col">
+                <div class="kpi-label">COINDCX API (CRYPTO SPOT — FOREX NOT SUPPORTED ON COINDCX)</div>
+                <input type="text" id="cdx-key-input" placeholder="CoinDCX API Key" autocomplete="off" />
+                <input type="password" id="cdx-secret-input" placeholder="CoinDCX API Secret" autocomplete="off" />
+              </div>
+              <div class="creds-col">
+                <div class="kpi-label">ZERODHA KITE CONNECT V3 (NSE INTRADAY &amp; NFO F&amp;O)</div>
+                <input type="text" id="kite-key-input" placeholder="Zerodha API Key" autocomplete="off" />
+                <input type="password" id="kite-secret-input" placeholder="Zerodha API Secret" autocomplete="off" />
+                <input type="text" id="kite-req-token-input" placeholder="Paste request_token after Kite login (or Access Token below)" autocomplete="off" />
+                <input type="password" id="kite-access-token-input" placeholder="Or paste daily Access Token directly" autocomplete="off" />
+              </div>
+            </div>
+            <div class="creds-actions">
+              <button class="cmd-btn" id="save-creds-btn">SAVE SESSION KEYS</button>
+              <a class="action-btn hidden" id="kite-login-link" href="#" target="_blank" rel="noopener noreferrer">OPEN ZERODHA LOGIN ↗</a>
+              <span class="panel-meta" id="creds-feedback">Keys are kept in server RAM only for this session (never pushed to Git).</span>
+            </div>
+          </div>
+
+          <!-- Order Ticket Form -->
+          <div class="exec-ticket-grid">
+            <label>SIDE
+              <select id="exec-side">
+                <option value="BUY">BUY (LONG)</option>
+                <option value="SELL">SELL (SHORT / EXIT)</option>
+              </select>
+            </label>
+            <label>EXCHANGE / SEGMENT
+              <select id="exec-exchange">
+                <option value="NSE">NSE (Equity Intraday)</option>
+                <option value="NFO">NFO (Nifty / BankNifty F&amp;O)</option>
+                <option value="BSE">BSE</option>
+                <option value="COINDCX">COINDCX (Crypto)</option>
+              </select>
+            </label>
+            <label>PRODUCT
+              <select id="exec-product">
+                <option value="MIS">MIS (Intraday)</option>
+                <option value="NRML">NRML (F&amp;O Carry)</option>
+                <option value="CNC">CNC (Delivery)</option>
+                <option value="SPOT">SPOT (Crypto)</option>
+              </select>
+            </label>
+            <label>SYMBOL / CONTRACT
+              <input type="text" id="exec-symbol" placeholder="e.g. RELIANCE / NIFTY26DECFUT / B-BTC_USDT" />
+            </label>
+            <label>QTY / LOTS
+              <input type="number" id="exec-qty" value="1" min="0.0001" step="any" />
+            </label>
+            <label>ORDER TYPE
+              <select id="exec-order-type">
+                <option value="MARKET">MARKET</option>
+                <option value="LIMIT">LIMIT</option>
+              </select>
+            </label>
+            <div class="exec-cta-col">
+              <label class="arm-check"><input type="checkbox" id="exec-arm-live" /> ARM LIVE BROKER ORDER</label>
+              <div class="exec-btns-row">
+                <button class="action-btn" id="load-nfo-btn" title="Lookup active Zerodha NFO contracts">NFO CONTRACTS</button>
+                <button class="cmd-btn" id="execute-order-btn">EXECUTE QUANT TRADE</button>
+              </div>
+            </div>
+          </div>
+          <div class="nfo-strip hidden" id="nfo-strip"></div>
+          <div class="exec-log-wrap">
+            <table class="scanner-table signals-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Broker</th>
+                  <th>Strategy</th>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Qty</th>
+                  <th>Entry / SL / TP</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="exec-log-tbody">
+                <tr><td colspan="8" class="scanner-empty">No trades executed yet. Start with PAPER SIM or arm CoinDCX / Zerodha.</td></tr>
+              </tbody>
+            </table>
           </div>
         </section>
 
@@ -262,6 +383,11 @@
                 <span class="panel-meta" id="price-chart-hover">Hover or touch chart for OHLCV &amp; indicators</span>
               </div>
               <div class="chart-toolbar">
+                <div class="overlay-toggles" id="chart-source-group" title="Switch Quant Signal Chart vs Live TradingView Chart">
+                  <button class="seg-btn active" data-chart-src="quant">QUANT CHART</button>
+                  <button class="seg-btn" data-chart-src="tv">TRADINGVIEW</button>
+                  <button class="seg-btn" data-chart-src="split">SPLIT</button>
+                </div>
                 <div class="overlay-toggles" id="chart-tf-bar" title="Select chart candle timeframe">
                   <button class="seg-btn" data-interval="1m">1m</button>
                   <button class="seg-btn" data-interval="3m">3m</button>
@@ -285,8 +411,11 @@
                 </div>
               </div>
             </div>
-            <div class="canvas-wrap">
+            <div class="canvas-wrap" id="quant-chart-wrap">
               <canvas id="price-canvas"></canvas>
+            </div>
+            <div class="tv-wrap hidden" id="tv-chart-wrap">
+              <div id="tv_chart_container" style="width:100%;height:340px;"></div>
             </div>
           </div>
 

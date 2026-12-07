@@ -1235,3 +1235,157 @@ html, body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Strategy Selector, TradingView & Broker Execution Panel */
+.strategy-select-row {
+  margin: 4px 0 6px;
+}
+
+.strategy-select-row select {
+  width: 100%;
+  max-width: 390px;
+}
+
+.tv-wrap {
+  padding: 6px;
+  border-top: 1px solid var(--border);
+  background: #06090e;
+}
+
+.tv-wrap.hidden, .canvas-wrap.hidden, .creds-drawer.hidden, .nfo-strip.hidden, .action-btn.hidden {
+  display: none;
+}
+
+.creds-drawer {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  background: #080c12;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.creds-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.creds-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.creds-col input,
+.exec-ticket-grid input,
+.exec-ticket-grid select {
+  background: var(--bg-root);
+  border: 1px solid var(--border-bright);
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 8px;
+  outline: none;
+  width: 100%;
+}
+
+.creds-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.exec-ticket-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  align-items: end;
+  border-bottom: 1px solid var(--border);
+}
+
+.exec-ticket-grid > label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.exec-cta-col {
+  grid-column: span 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--amber);
+  cursor: pointer;
+}
+
+.arm-check input {
+  width: auto;
+}
+
+.exec-btns-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nfo-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: #080c12;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.nfo-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 4px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.nfo-chip:hover {
+  border-color: var(--cyan);
+}
+
+.exec-log-wrap {
+  max-height: 190px;
+  overflow: auto;
+}
+
+@media (max-width: 1200px) {
+  .exec-ticket-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .exec-cta-col {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  .creds-grid {
+    grid-template-columns: 1fr;
+  }
+  .exec-ticket-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

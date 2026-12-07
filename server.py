@@ -11,8 +11,17 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 import yfinance as yf
 
+from brokers import (
+    execute_quant_order,
+    fetch_coindcx_candles,
+    get_broker_status,
+    get_execution_log,
+    update_broker_credentials,
+    zerodha_fetch_nfo_contracts,
+)
 from predictor import default_period_for_interval, normalize_interval
 from quant_engine import TERMINAL_MARKETS, _infer_market_and_name, analyze_ticker, fetch_sector_news
 
@@ -66,12 +75,14 @@ def _get_or_analyze(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
+    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
     refresh: bool = False,
     demo: bool = False,
 ) -> dict[str, Any]:
     clean_ticker = ticker.strip().upper()
     norm_interval = normalize_interval(interval)
     eff_period = period or default_period_for_interval(norm_interval)
+    norm_strat = strategy.strip().upper()
     cache_key = (
         clean_ticker,
         (market or "").upper(),
@@ -81,6 +92,7 @@ def _get_or_analyze(
         slippage_bps,
         capital,
         round(risk_pct, 2),
+        norm_strat,
         demo,
     )
     now = time.time()
@@ -100,6 +112,7 @@ def _get_or_analyze(
         slippage_bps=slippage_bps,
         capital=capital,
         risk_pct=risk_pct,
+        strategy=norm_strat,
         demo=demo,
     )
     _ANALYSIS_CACHE[cache_key] = (now, payload)
@@ -116,6 +129,7 @@ def analyze(
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
     capital: float | None = Query(default=None, gt=0.0),
     risk_pct: float = Query(default=1.0, ge=0.25, le=5.0),
+    strategy: str = Query(default="CONFLUENCE_TREND_MOMENTUM"),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
@@ -130,6 +144,7 @@ def analyze(
             slippage_bps=slippage_bps,
             capital=capital,
             risk_pct=risk_pct,
+            strategy=strategy,
             refresh=refresh,
             demo=demo,
         )
@@ -340,6 +355,112 @@ def ticker_strip(demo: bool = Query(default=False)) -> dict[str, Any]:
     if fetched:
         _STRIP_CACHE = (now, fetched)
     return {"items": fetched}
+
+
+class BrokerCredsRequest(BaseModel):
+    coindcx_api_key: str | None = None
+    coindcx_api_secret: str | None = None
+    zerodha_api_key: str | None = None
+    zerodha_api_secret: str | None = None
+    zerodha_access_token: str | None = None
+    zerodha_request_token: str | None = None
+
+
+class ExecuteOrderRequest(BaseModel):
+    broker: str = Field(default="PAPER")
+    ticker: str
+    side: str
+    quantity: float = Field(gt=0.0)
+    strategy: str = Field(default="CONFLUENCE_TREND_MOMENTUM")
+    entry_price: float = Field(gt=0.0)
+    stop_loss: float = Field(gt=0.0)
+    take_profit: float = Field(gt=0.0)
+    risk_pct: float = Field(default=1.0, ge=0.25, le=5.0)
+    tradingsymbol: str | None = None
+    exchange: str = Field(default="NSE")
+    product: str = Field(default="MIS")
+    order_type: str = Field(default="MARKET")
+    coindcx_quote: str = Field(default="USDT")
+    confirm_live: bool = False
+
+
+@app.get("/api/brokers/status")
+def broker_status() -> dict[str, Any]:
+    return get_broker_status()
+
+
+@app.post("/api/brokers/credentials")
+def set_broker_credentials(req: BrokerCredsRequest) -> dict[str, Any]:
+    try:
+        return update_broker_credentials(
+            coindcx_api_key=req.coindcx_api_key,
+            coindcx_api_secret=req.coindcx_api_secret,
+            zerodha_api_key=req.zerodha_api_key,
+            zerodha_api_secret=req.zerodha_api_secret,
+            zerodha_access_token=req.zerodha_access_token,
+            zerodha_request_token=req.zerodha_request_token,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/brokers/coindcx/candles")
+def coindcx_candles(
+    pair: str = Query(default="B-BTC_USDT"),
+    interval: str = Query(default="15m"),
+    limit: int = Query(default=100, ge=10, le=500),
+) -> dict[str, Any]:
+    try:
+        candles = fetch_coindcx_candles(pair=pair, interval=interval, limit=limit)
+        return {"pair": pair, "interval": interval, "count": len(candles), "candles": candles[:50]}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"CoinDCX feed error: {exc}") from exc
+
+
+@app.get("/api/brokers/zerodha/nfo-contracts")
+def zerodha_nfo_contracts(
+    underlying: str = Query(default="NIFTY"),
+    limit: int = Query(default=25, ge=5, le=100),
+) -> dict[str, Any]:
+    try:
+        contracts = zerodha_fetch_nfo_contracts(underlying=underlying, limit=limit)
+        return {"underlying": underlying.upper(), "count": len(contracts), "contracts": contracts}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Zerodha NFO lookup error: {exc}") from exc
+
+
+@app.post("/api/execute")
+def execute_order(req: ExecuteOrderRequest) -> dict[str, Any]:
+    try:
+        ticket = execute_quant_order(
+            broker=req.broker,
+            ticker=req.ticker,
+            side=req.side,
+            quantity=req.quantity,
+            strategy_name=req.strategy,
+            entry_price=req.entry_price,
+            stop_loss=req.stop_loss,
+            take_profit=req.take_profit,
+            risk_pct=req.risk_pct,
+            tradingsymbol=req.tradingsymbol,
+            exchange=req.exchange,
+            product=req.product,
+            order_type=req.order_type,
+            coindcx_quote=req.coindcx_quote,
+            confirm_live=req.confirm_live,
+        )
+        return {"ok": True, "ticket": ticket}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Broker execution failed: {exc}") from exc
+
+
+@app.get("/api/executions")
+def list_executions() -> dict[str, Any]:
+    return {"items": get_execution_log()}
 
 
 if WEB_DIR.exists():

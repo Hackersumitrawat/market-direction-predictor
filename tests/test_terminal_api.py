@@ -108,3 +108,55 @@ def test_intraday_intervals_trade_plan_and_markets() -> None:
         bar = res["price_series"][-1]
         for key in ("ema9", "ema21", "sma20", "sma50", "bb_upper", "bb_lower", "vwap"):
             assert key in bar
+
+
+def test_brokers_strategies_tv_and_10y_backtest() -> None:
+    client = TestClient(app)
+
+    res_10y = analyze_ticker("^NSEI", period="10y", strategy="MEAN_REVERSION_VWAP_RSI", demo=True)
+    assert res_10y["tradingview_symbol"] == "NSE:NIFTY"
+    assert res_10y["backtest_5y"]["history_bars"] == 2500
+    assert res_10y["strategy"] == "MEAN_REVERSION_VWAP_RSI"
+
+    res_brk = analyze_ticker("BTC-USD", period="5y", strategy="BREAKOUT_VOLATILITY_SQUEEZE", demo=True)
+    assert res_brk["tradingview_symbol"] == "BINANCE:BTCUSDT"
+    assert res_brk["coindcx_pair"] == "B-BTC_USDT"
+    assert res_brk["strategy"] == "BREAKOUT_VOLATILITY_SQUEEZE"
+
+    st = client.get("/api/brokers/status")
+    assert st.status_code == 200
+    assert st.json()["paper"]["connected"] is True
+
+    # Safety check: live broker order without confirm_live=True must reject
+    blocked = client.post("/api/execute", json={
+        "broker": "ZERODHA",
+        "ticker": "RELIANCE.NS",
+        "side": "BUY",
+        "quantity": 10,
+        "entry_price": 1350.0,
+        "stop_loss": 1330.0,
+        "take_profit": 1380.0,
+        "confirm_live": False,
+    })
+    assert blocked.status_code == 400
+
+    # Paper execution succeeds and writes audit log
+    sim = client.post("/api/execute", json={
+        "broker": "PAPER",
+        "ticker": "^NSEI",
+        "tradingsymbol": "NIFTY26DECFUT",
+        "exchange": "NFO",
+        "product": "NRML",
+        "side": "BUY",
+        "quantity": 25,
+        "strategy": "CONFLUENCE_TREND_MOMENTUM",
+        "entry_price": 25670.0,
+        "stop_loss": 25550.0,
+        "take_profit": 25850.0,
+        "risk_pct": 1.0,
+    })
+    assert sim.status_code == 200
+    assert sim.json()["ticket"]["status"] == "FILLED (PAPER SIM)"
+
+    logs = client.get("/api/executions").json()["items"]
+    assert any(item["symbol"] == "NIFTY26DECFUT" for item in logs)
