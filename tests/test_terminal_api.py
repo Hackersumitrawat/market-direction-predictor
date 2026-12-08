@@ -185,3 +185,33 @@ def test_brokers_strategies_tv_and_10y_backtest() -> None:
     assert len(ep["regions"]) >= 10
     assert len(ep["booming_leaderboard"]) == 5
     assert len(ep["photo_news"]) >= 1
+
+
+def test_app_password_and_cloud_broker_safety(monkeypatch) -> None:
+    client = TestClient(app)
+
+    # 1. On cloud (RENDER=1) without APP_PASSWORD, live broker credentials & orders are blocked (403)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    r_cloud = client.post("/api/brokers/credentials", json={"coindcx_api_key": "k", "coindcx_api_secret": "s"})
+    assert r_cloud.status_code == 403
+
+    # 2. With APP_PASSWORD set, broker/paper/execute routes reject unauthenticated calls (401)
+    monkeypatch.setenv("APP_PASSWORD", "quant-secret-123")
+    assert client.get("/api/auth/status").json()["password_required"] is True
+    assert client.post("/api/brokers/credentials", json={"coindcx_api_key": "k"}).status_code == 401
+    assert client.get("/api/brokers/coindcx/balances").status_code == 401
+    assert client.get("/api/paper/portfolio?refresh=false&demo=true").status_code == 401
+
+    # 3. Wrong password rejected; valid password sets cookie and unlocks routes
+    bad = client.post("/api/auth/login", json={"password": "wrong"})
+    assert bad.status_code == 401
+
+    ok = client.post("/api/auth/login", json={"password": "quant-secret-123"})
+    assert ok.status_code == 200
+    assert ok.json()["authenticated"] is True
+    assert client.get("/api/paper/portfolio?refresh=false&demo=true").status_code == 200
+
+    # Logout re-locks session
+    client.post("/api/auth/logout")
+    assert client.get("/api/paper/portfolio?refresh=false&demo=true").status_code == 401

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import hmac
+import os
 from pathlib import Path
+import secrets
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -16,6 +19,7 @@ import yfinance as yf
 
 from brokers import (
     close_paper_position,
+    coindcx_get_balances,
     execute_quant_order,
     fetch_coindcx_candles,
     get_broker_status,
@@ -47,6 +51,90 @@ _EARTH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 _EARTH_TTL_SEC = 25.0
 _STRIP_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _STRIP_TTL_SEC = 60.0
+_ACTIVE_SESSIONS: dict[str, float] = {}
+_SESSION_TTL_SEC = 12 * 3600.0
+
+
+def _configured_password() -> str:
+    return os.getenv("APP_PASSWORD", "").strip()
+
+
+def _is_cloud_env() -> bool:
+    return bool(os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT"))
+
+
+def _extract_session_token(request: Request) -> str:
+    header_tok = request.headers.get("X-Terminal-Token", "").strip()
+    if header_tok:
+        return header_tok
+    return request.cookies.get("terminal_session", "").strip()
+
+
+def _is_authenticated(request: Request) -> bool:
+    pw = _configured_password()
+    if not pw:
+        return True
+    tok = _extract_session_token(request)
+    if not tok or tok not in _ACTIVE_SESSIONS:
+        return False
+    if time.time() > _ACTIVE_SESSIONS[tok]:
+        _ACTIVE_SESSIONS.pop(tok, None)
+        return False
+    return True
+
+
+def _require_terminal_auth(request: Request, is_live_broker: bool = False) -> None:
+    pw = _configured_password()
+    if _is_cloud_env() and not pw and is_live_broker:
+        raise HTTPException(
+            status_code=403,
+            detail="Set APP_PASSWORD in cloud Environment Variables before storing or using live broker keys.",
+        )
+    if pw and not _is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Terminal locked. Unlock with APP_PASSWORD first.")
+
+
+class AuthLoginRequest(BaseModel):
+    password: str
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request) -> dict[str, Any]:
+    pw = _configured_password()
+    return {
+        "password_required": bool(pw),
+        "authenticated": _is_authenticated(request),
+        "cloud_env": _is_cloud_env(),
+        "live_broker_allowed": bool(pw) or (not _is_cloud_env()),
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(req: AuthLoginRequest, response: Response) -> dict[str, Any]:
+    pw = _configured_password()
+    if not pw:
+        return {"authenticated": True, "password_required": False}
+    if not hmac.compare_digest(req.password.encode("utf-8"), pw.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid terminal password.")
+    token = secrets.token_urlsafe(32)
+    _ACTIVE_SESSIONS[token] = time.time() + _SESSION_TTL_SEC
+    response.set_cookie(
+        key="terminal_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=int(_SESSION_TTL_SEC),
+    )
+    return {"authenticated": True, "password_required": True, "token": token}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    tok = _extract_session_token(request)
+    if tok:
+        _ACTIVE_SESSIONS.pop(tok, None)
+    response.delete_cookie("terminal_session")
+    return {"ok": True}
 
 STRIP_TICKERS = [
     ("^NSEI", "NIFTY 50", "INDIA"),
@@ -401,7 +489,8 @@ def broker_status() -> dict[str, Any]:
 
 
 @app.post("/api/brokers/credentials")
-def set_broker_credentials(req: BrokerCredsRequest) -> dict[str, Any]:
+def set_broker_credentials(req: BrokerCredsRequest, request: Request) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=True)
     try:
         return update_broker_credentials(
             coindcx_api_key=req.coindcx_api_key,
@@ -413,6 +502,18 @@ def set_broker_credentials(req: BrokerCredsRequest) -> dict[str, Any]:
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/brokers/coindcx/balances")
+def coindcx_balances(request: Request) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=True)
+    try:
+        balances = coindcx_get_balances()
+        return {"connected": True, "count": len(balances), "balances": balances}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"CoinDCX balance error: {exc}") from exc
 
 
 @app.get("/api/brokers/coindcx/candles")
@@ -430,9 +531,11 @@ def coindcx_candles(
 
 @app.get("/api/brokers/zerodha/nfo-contracts")
 def zerodha_nfo_contracts(
+    request: Request,
     underlying: str = Query(default="NIFTY"),
     limit: int = Query(default=25, ge=5, le=100),
 ) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=True)
     try:
         contracts = zerodha_fetch_nfo_contracts(underlying=underlying, limit=limit)
         return {"underlying": underlying.upper(), "count": len(contracts), "contracts": contracts}
@@ -443,7 +546,9 @@ def zerodha_nfo_contracts(
 
 
 @app.post("/api/execute")
-def execute_order(req: ExecuteOrderRequest) -> dict[str, Any]:
+def execute_order(req: ExecuteOrderRequest, request: Request) -> dict[str, Any]:
+    is_live = req.broker.strip().upper() != "PAPER"
+    _require_terminal_auth(request, is_live_broker=is_live)
     try:
         ticket = execute_quant_order(
             broker=req.broker,
@@ -470,7 +575,8 @@ def execute_order(req: ExecuteOrderRequest) -> dict[str, Any]:
 
 
 @app.get("/api/executions")
-def list_executions() -> dict[str, Any]:
+def list_executions(request: Request) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=False)
     return {"items": get_execution_log()}
 
 
@@ -486,14 +592,17 @@ class PaperResetRequest(BaseModel):
 
 @app.get("/api/paper/portfolio")
 def paper_portfolio(
+    request: Request,
     refresh: bool = Query(default=True),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=False)
     return get_paper_portfolio(refresh_prices=refresh, demo=demo)
 
 
 @app.post("/api/paper/close")
-def paper_close(req: PaperCloseRequest) -> dict[str, Any]:
+def paper_close(req: PaperCloseRequest, request: Request) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=False)
     try:
         return close_paper_position(position_id=req.position_id, exit_price=req.exit_price, demo=req.demo)
     except ValueError as exc:
@@ -501,7 +610,8 @@ def paper_close(req: PaperCloseRequest) -> dict[str, Any]:
 
 
 @app.post("/api/paper/reset")
-def paper_reset(req: PaperResetRequest) -> dict[str, Any]:
+def paper_reset(req: PaperResetRequest, request: Request) -> dict[str, Any]:
+    _require_terminal_auth(request, is_live_broker=False)
     return reset_paper_portfolio(starting_capital=req.starting_capital)
 
 

@@ -226,7 +226,8 @@
                 <button class="seg-btn" data-broker="COINDCX">COINDCX (CRYPTO)</button>
                 <button class="seg-btn" data-broker="ZERODHA">ZERODHA (NIFTY / F&amp;O)</button>
               </div>
-              <button class="action-btn" id="toggle-creds-btn">⚙ API KEYS</button>
+              <button class="action-btn hidden" id="auth-lock-btn">🔒 UNLOCK</button>
+              <button class="action-btn" id="toggle-creds-btn">⚙ COINDCX / API KEYS</button>
             </div>
           </div>
 
@@ -234,22 +235,30 @@
           <div class="creds-drawer hidden" id="creds-drawer">
             <div class="creds-grid">
               <div class="creds-col">
-                <div class="kpi-label">COINDCX API (CRYPTO SPOT — FOREX NOT SUPPORTED ON COINDCX)</div>
+                <div class="kpi-label">1. COINDCX API (CRYPTO SPOT — DISABLE WITHDRAWALS ON YOUR KEY)</div>
                 <input type="text" id="cdx-key-input" placeholder="CoinDCX API Key" autocomplete="off" />
                 <input type="password" id="cdx-secret-input" placeholder="CoinDCX API Secret" autocomplete="off" />
+                <div class="creds-actions">
+                  <button class="cmd-btn" id="save-creds-btn">SAVE SESSION KEYS</button>
+                  <button class="action-btn" id="test-cdx-btn">CHECK COINDCX BALANCE</button>
+                </div>
+                <div class="panel-meta" id="cdx-balance-line">Enter CoinDCX API Key + Secret (Read + Trade only, Withdrawals OFF).</div>
               </div>
               <div class="creds-col">
-                <div class="kpi-label">ZERODHA KITE CONNECT V3 (NSE INTRADAY &amp; NFO F&amp;O)</div>
-                <input type="text" id="kite-key-input" placeholder="Zerodha API Key" autocomplete="off" />
-                <input type="password" id="kite-secret-input" placeholder="Zerodha API Secret" autocomplete="off" />
-                <input type="text" id="kite-req-token-input" placeholder="Paste request_token after Kite login (or Access Token below)" autocomplete="off" />
-                <input type="password" id="kite-access-token-input" placeholder="Or paste daily Access Token directly" autocomplete="off" />
+                <details>
+                  <summary class="kpi-label" style="cursor:pointer;">2. ZERODHA KITE CONNECT V3 (OPTIONAL — NSE / NFO)</summary>
+                  <div class="creds-col" style="margin-top:8px;">
+                    <input type="text" id="kite-key-input" placeholder="Zerodha API Key" autocomplete="off" />
+                    <input type="password" id="kite-secret-input" placeholder="Zerodha API Secret" autocomplete="off" />
+                    <input type="text" id="kite-req-token-input" placeholder="Paste request_token after Kite login" autocomplete="off" />
+                    <input type="password" id="kite-access-token-input" placeholder="Or paste daily Access Token directly" autocomplete="off" />
+                    <a class="action-btn hidden" id="kite-login-link" href="#" target="_blank" rel="noopener noreferrer">OPEN ZERODHA LOGIN ↗</a>
+                  </div>
+                </details>
               </div>
             </div>
             <div class="creds-actions">
-              <button class="cmd-btn" id="save-creds-btn">SAVE SESSION KEYS</button>
-              <a class="action-btn hidden" id="kite-login-link" href="#" target="_blank" rel="noopener noreferrer">OPEN ZERODHA LOGIN ↗</a>
-              <span class="panel-meta" id="creds-feedback">Keys are kept in server RAM only for this session (never pushed to Git).</span>
+              <span class="panel-meta" id="creds-feedback">Keys stay in server RAM only for this session. Protected by APP_PASSWORD on cloud deploys.</span>
             </div>
           </div>
 
@@ -618,6 +627,23 @@
         <h2 id="photo-modal-title">--</h2>
         <p id="photo-modal-summary">--</p>
         <a id="photo-modal-link" class="cmd-btn" href="#" target="_blank" rel="noopener noreferrer">READ FULL ARTICLE ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Terminal Password Unlock Modal (when APP_PASSWORD is set) -->
+  <div class="photo-modal hidden" id="auth-modal">
+    <div class="photo-modal-card" style="max-width: 420px;">
+      <button class="action-btn photo-modal-close" id="auth-modal-close">✕</button>
+      <div class="photo-modal-body">
+        <div class="kpi-label">PROTECTED BROKER &amp; EXECUTION ACCESS</div>
+        <h2>Unlock Terminal</h2>
+        <p>Enter your <code>APP_PASSWORD</code> (from Render Environment Variables) to unlock CoinDCX / Paper execution.</p>
+        <input type="password" id="auth-password-input" placeholder="Enter APP_PASSWORD" style="background:var(--bg-root);border:1px solid var(--border-bright);color:var(--text-main);padding:8px 10px;font-family:var(--font-mono);" />
+        <div class="creds-actions">
+          <button class="cmd-btn" id="auth-submit-btn">UNLOCK</button>
+          <span class="panel-meta" id="auth-feedback"></span>
+        </div>
       </div>
     </div>
   </div>

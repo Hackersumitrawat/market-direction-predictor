@@ -164,6 +164,24 @@ def _coindcx_signed_post(path: str, payload: dict[str, Any]) -> dict[str, Any] |
     return resp.json()
 
 
+def coindcx_get_balances() -> list[dict[str, Any]]:
+    """Fetch authenticated CoinDCX spot wallet balances (non-zero currencies first)."""
+    res = _coindcx_signed_post("/exchange/v1/users/balances", {})
+    if not isinstance(res, list):
+        raise ValueError(f"Unexpected CoinDCX balance response: {res}")
+    non_zero: list[dict[str, Any]] = []
+    for item in res:
+        bal = float(item.get("balance") or 0.0)
+        locked = float(item.get("locked_balance") or 0.0)
+        if bal > 0.0 or locked > 0.0:
+            non_zero.append({
+                "currency": str(item.get("currency") or ""),
+                "balance": bal,
+                "locked_balance": locked,
+            })
+    return non_zero
+
+
 def coindcx_place_order(
     market: str,
     side: str,

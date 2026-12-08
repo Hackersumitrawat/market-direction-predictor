@@ -978,6 +978,13 @@ function initEvents() {
   });
 
   el("save-creds-btn").addEventListener("click", saveBrokerCreds);
+  el("test-cdx-btn").addEventListener("click", testCoinDcxBalance);
+  el("auth-lock-btn").addEventListener("click", () => el("auth-modal").classList.remove("hidden"));
+  el("auth-modal-close").addEventListener("click", () => el("auth-modal").classList.add("hidden"));
+  el("auth-submit-btn").addEventListener("click", submitAuthLogin);
+  el("auth-password-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitAuthLogin();
+  });
   el("load-nfo-btn").addEventListener("click", loadZerodhaNfoContracts);
   el("execute-order-btn").addEventListener("click", submitQuantOrder);
   el("quick-paper-btn").addEventListener("click", quickPaperSuggestion);
@@ -1258,6 +1265,69 @@ async function loadBrokerStatus() {
   }
 }
 
+async function checkAuthStatus() {
+  try {
+    const resp = await fetch("/api/auth/status");
+    const st = await resp.json();
+    const lockBtn = el("auth-lock-btn");
+    if (st.password_required) {
+      lockBtn.classList.remove("hidden");
+      lockBtn.textContent = st.authenticated ? "🔓 UNLOCKED" : "🔒 UNLOCK";
+      if (!st.authenticated) {
+        el("auth-feedback").textContent = "Locked — enter APP_PASSWORD to access broker/paper routes.";
+      }
+    } else {
+      lockBtn.classList.add("hidden");
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function submitAuthLogin() {
+  const pw = el("auth-password-input").value;
+  el("auth-feedback").textContent = "Verifying...";
+  try {
+    const resp = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pw }),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Invalid password");
+    el("auth-password-input").value = "";
+    el("auth-modal").classList.add("hidden");
+    await checkAuthStatus();
+    await loadPaperPortfolio(false);
+    await loadExecutions();
+    setBanner("Terminal unlocked for this session.");
+  } catch (err) {
+    el("auth-feedback").textContent = err.message;
+  }
+}
+
+async function testCoinDcxBalance() {
+  const line = el("cdx-balance-line");
+  line.textContent = "Checking CoinDCX wallet balances...";
+  try {
+    const resp = await fetch("/api/brokers/coindcx/balances");
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Failed to fetch CoinDCX balances");
+    if (!res.balances.length) {
+      line.textContent = "CoinDCX connected! (0 non-zero balances found).";
+    } else {
+      const summary = res.balances.slice(0, 6).map((b) => `${b.currency}: ${b.balance}`).join(" · ");
+      line.innerHTML = `<span class="up-text">CoinDCX Connected:</span> ${escapeHtml(summary)}`;
+    }
+  } catch (err) {
+    line.innerHTML = `<span class="down-text">${escapeHtml(err.message)}</span>`;
+  }
+}
+
 async function saveBrokerCreds() {
   const payload = {
     coindcx_api_key: el("cdx-key-input").value || null,
@@ -1274,6 +1344,10 @@ async function saveBrokerCreds() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "Failed to save credentials");
     await loadBrokerStatus();
@@ -1364,6 +1438,10 @@ async function submitQuantOrder() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "Order failed");
     setBanner(`Order ${res.ticket.id} (${res.ticket.broker} ${res.ticket.side} ${res.ticket.symbol}) -> ${res.ticket.status}`);
@@ -1400,6 +1478,10 @@ async function quickPaperSuggestion() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "Paper trade failed");
     setBanner(`Live Paper Position Opened: ${res.ticket.side} ${res.ticket.quantity} ${res.ticket.symbol} @ ${res.ticket.entry_price} (SL ${res.ticket.stop_loss} | TP ${res.ticket.take_profit})`);
@@ -1830,6 +1912,7 @@ async function boot() {
   initEvents();
   attachChartInteractions();
   initEarthGlobe();
+  await checkAuthStatus();
   await loadMarkets();
   loadTickerStrip();
   loadSectorNews(false);
