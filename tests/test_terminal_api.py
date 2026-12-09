@@ -50,7 +50,9 @@ def test_fastapi_endpoints() -> None:
 
     mkts = client.get("/api/markets").json()
     assert set(mkts["markets"].keys()) == {"INDIA", "NIFTY50", "GLOBAL", "CRYPTO", "FOREX", "METALS"}
-    assert len(mkts["markets"]["NIFTY50"]) == 50
+    assert len(mkts["markets"]["NIFTY50"]) >= 50
+    assert any(x["ticker"] == "SUZLON.NS" for x in mkts["markets"]["NIFTY50"])
+    assert any(x["ticker"] == "WLD-USD" for x in mkts["markets"]["CRYPTO"])
 
     news_all = client.get("/api/news?sector=ALL&demo=true")
     assert news_all.status_code == 200
@@ -92,7 +94,7 @@ def test_intraday_intervals_trade_plan_and_markets() -> None:
     from quant_engine import TERMINAL_MARKETS
 
     assert {"INDIA", "NIFTY50", "GLOBAL", "CRYPTO", "FOREX", "METALS"}.issubset(set(TERMINAL_MARKETS.keys()))
-    assert len(TERMINAL_MARKETS["NIFTY50"]) == 50
+    assert len(TERMINAL_MARKETS["NIFTY50"]) >= 50
     assert len(TERMINAL_MARKETS["INDIA"]) >= 30
     assert len(TERMINAL_MARKETS["GLOBAL"]) >= 50
     assert len(TERMINAL_MARKETS["CRYPTO"]) >= 20

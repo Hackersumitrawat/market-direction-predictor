@@ -62,6 +62,7 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "BANKBARODA.NS", "name": "Bank of Baroda", "sector": "PSU Bank"},
         {"ticker": "PNB.NS", "name": "Punjab National Bank", "sector": "PSU Bank"},
         {"ticker": "DMART.NS", "name": "Avenue Supermarts (DMart)", "sector": "Retail"},
+        {"ticker": "SUZLON.NS", "name": "Suzlon Energy", "sector": "Renewable Energy"},
     ],
     "GLOBAL": [
         {"ticker": "^GSPC", "name": "S&P 500 Index", "sector": "US Benchmark"},
@@ -144,6 +145,7 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "ARB-USD", "name": "Arbitrum", "sector": "Layer 2"},
         {"ticker": "OP-USD", "name": "Optimism", "sector": "Layer 2"},
         {"ticker": "INJ-USD", "name": "Injective", "sector": "DeFi L1"},
+        {"ticker": "WLD-USD", "name": "Worldcoin", "sector": "AI / Identity"},
     ],
     "FOREX": [
         {"ticker": "USDINR=X", "name": "USD / INR", "sector": "Indian Rupee"},
@@ -213,6 +215,7 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "INDUSINDBK.NS", "name": "IndusInd Bank", "sector": "Banking"},
         {"ticker": "BPCL.NS", "name": "Bharat Petroleum", "sector": "Energy"},
         {"ticker": "JIOFIN.NS", "name": "Jio Financial Services", "sector": "Financials"},
+        {"ticker": "SUZLON.NS", "name": "Suzlon Energy", "sector": "Renewable Energy"},
     ],
 }
 
