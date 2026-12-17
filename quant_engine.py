@@ -159,11 +159,11 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
     "METALS": [
         {"ticker": "GC=F", "name": "Gold Futures (COMEX)", "sector": "Precious Metal"},
         {"ticker": "SI=F", "name": "Silver Futures (COMEX)", "sector": "Precious Metal"},
+        {"ticker": "CL=F", "name": "WTI Crude Oil Futures", "sector": "Energy Commodity"},
         {"ticker": "GLD", "name": "SPDR Gold Trust ETF", "sector": "Gold ETF"},
         {"ticker": "SLV", "name": "iShares Silver Trust ETF", "sector": "Silver ETF"},
         {"ticker": "GOLDBEES.NS", "name": "Nippon Gold BeES (India)", "sector": "India Gold ETF"},
         {"ticker": "SILVERBEES.NS", "name": "Nippon Silver BeES (India)", "sector": "India Silver ETF"},
-        {"ticker": "CL=F", "name": "WTI Crude Oil Futures", "sector": "Energy Commodity"},
         {"ticker": "BZ=F", "name": "Brent Crude Oil Futures", "sector": "Energy Commodity"},
         {"ticker": "NG=F", "name": "Natural Gas Futures", "sector": "Energy Commodity"},
         {"ticker": "HG=F", "name": "Copper Futures (COMEX)", "sector": "Industrial Metal"},
@@ -1579,6 +1579,7 @@ def analyze_ticker(
     risk_pct: float = 1.0,
     strategy: str = "CRYPTO_TREND_PRO",
     conf_threshold: float = 0.55,
+    fast_mode: bool = False,
     demo: bool = False,
     random_state: int = 42,
 ) -> dict[str, Any]:
@@ -1614,7 +1615,7 @@ def analyze_ticker(
 
     # Purged & embargoed walk-forward splits (gap = horizon + 2) to curb autocorrelation leakage
     embargo_gap = horizon + 2
-    effective_splits = min(5, max(2, len(X) // 120))
+    effective_splits = min(3 if fast_mode else 5, max(2, len(X) // (180 if fast_mode else 120)))
     tscv = TimeSeriesSplit(n_splits=effective_splits, gap=embargo_gap)
 
     oos_ts_list: list[pd.Timestamp] = []

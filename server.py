@@ -45,6 +45,7 @@ app = FastAPI(title="Antigravity Quant Terminal", version="2.2.0")
 
 # Dynamic TTL cache: 30s for live intraday charts, 180s for daily charts.
 _ANALYSIS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_SCAN_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _NEWS_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 _NEWS_TTL_SEC = 10.0
 _EARTH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
@@ -175,6 +176,7 @@ def _get_or_analyze(
     capital: float | None = None,
     risk_pct: float = 1.0,
     strategy: str = "CRYPTO_TREND_PRO",
+    fast_mode: bool = False,
     refresh: bool = False,
     demo: bool = False,
 ) -> dict[str, Any]:
@@ -192,6 +194,7 @@ def _get_or_analyze(
         capital,
         round(risk_pct, 2),
         norm_strat,
+        fast_mode,
         demo,
     )
     now = time.time()
@@ -212,6 +215,7 @@ def _get_or_analyze(
         capital=capital,
         risk_pct=risk_pct,
         strategy=norm_strat,
+        fast_mode=fast_mode,
         demo=demo,
     )
     _ANALYSIS_CACHE[cache_key] = (now, payload)
@@ -296,7 +300,7 @@ def _resolve_scan_targets(market: str, tickers: str | None, full: bool = False) 
     if mkt_upper == "ALL":
         groups = ["INDIA", "GLOBAL", "CRYPTO", "METALS", "FOREX"]
         targets = []
-        limit = None if full else 5
+        limit = None if full else 3
         for grp in groups:
             for item in TERMINAL_MARKETS[grp][:limit]:
                 targets.append((item["ticker"], grp, item.get("sector", "")))
@@ -336,6 +340,26 @@ def scan_markets(
     if not targets:
         raise HTTPException(status_code=400, detail="No valid tickers provided to scan.")
 
+    scan_key = (
+        market.strip().upper(),
+        (tickers or "").upper(),
+        horizon,
+        norm_interval,
+        period,
+        slippage_bps,
+        strategy.strip().upper(),
+        full,
+        only_actionable,
+        only_profitable_strategy,
+        demo,
+    )
+    now = time.time()
+    ttl = _cache_ttl_for_interval(norm_interval)
+    if not refresh and scan_key in _SCAN_CACHE:
+        cached_at, cached_payload = _SCAN_CACHE[scan_key]
+        if now - cached_at < ttl:
+            return cached_payload
+
     def _scan_one(entry: tuple[str, str, str]) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
         sym, mkt, sector = entry
         try:
@@ -347,6 +371,7 @@ def scan_markets(
                 period=period,
                 slippage_bps=slippage_bps,
                 strategy=strategy,
+                fast_mode=True,
                 refresh=refresh,
                 demo=demo,
             )
@@ -419,7 +444,7 @@ def scan_markets(
 
     items: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         for row, err in pool.map(_scan_one, targets):
             if row is not None:
                 items.append(row)
@@ -449,7 +474,7 @@ def scan_markets(
         ),
         reverse=True,
     )
-    return {
+    payload = {
         "market": market.strip().upper(),
         "strategy": strategy.strip().upper(),
         "horizon_days": horizon,
@@ -464,6 +489,8 @@ def scan_markets(
         "items": items,
         "errors": errors,
     }
+    _SCAN_CACHE[scan_key] = (time.time(), payload)
+    return payload
 
 
 def _fetch_strip_item(item: tuple[str, str, str]) -> dict[str, Any] | None:
