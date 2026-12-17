@@ -7,7 +7,7 @@ const state = {
   interval: "1d",
   horizon: 1,
   period: "5y",
-  strategy: "CONFLUENCE_TREND_MOMENTUM",
+  strategy: "CRYPTO_TREND_PRO",
   chartSource: "quant",
   tvKey: "",
   chartFullscreen: false,
@@ -268,11 +268,13 @@ function renderAnalysis(d) {
   const stratRetEl = el("strat-ret-pct");
   stratRetEl.textContent = formatSignedPct(bt.strategy_cum_ret_pct, 1);
   stratRetEl.className = `big-metric ${bt.strategy_cum_ret_pct >= 0 ? "up-text" : "down-text"}`;
-  el("bh-ret-pct").textContent = formatSignedPct(bt.buy_hold_cum_ret_pct, 1);
+  const lfPct = bt.long_flat_cum_ret_pct != null ? formatSignedPct(bt.long_flat_cum_ret_pct, 1) : "--";
+  el("bh-ret-pct").textContent = `${formatSignedPct(bt.buy_hold_cum_ret_pct, 1)} | Spot ${lfPct}`;
   el("bt-sharpe").textContent = bt.sharpe_ratio.toFixed(2);
   el("bt-pf").textContent = bt.profit_factor.toFixed(2);
   el("bt-dd").textContent = `${bt.max_drawdown_pct.toFixed(1)}%`;
-  el("oos-span-label").textContent = `OOS: ${bt.oos_start_date} → ${bt.oos_end_date}`;
+  const payoffTxt = bt.payoff_ratio != null ? ` | R:R ${bt.payoff_ratio.toFixed(2)}x (${bt.strategy_trades || 0} tr)` : "";
+  el("oos-span-label").textContent = `OOS: ${bt.oos_start_date} → ${bt.oos_end_date}${payoffTxt}`;
 
   renderFactors(d);
   renderNews(d.news);

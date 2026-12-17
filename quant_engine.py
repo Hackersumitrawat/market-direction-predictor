@@ -956,10 +956,352 @@ def _simulate_oos_trade_markers(
 
 
 QUANT_STRATEGIES = {
+    "CRYPTO_TREND_PRO",
     "CONFLUENCE_TREND_MOMENTUM",
     "MEAN_REVERSION_VWAP_RSI",
     "BREAKOUT_VOLATILITY_SQUEEZE",
 }
+
+
+def _compute_supertrend(
+    ohlcv: pd.DataFrame, period: int = 14, mult: float = 3.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute causal Wilder-ATR SuperTrend direction (+1/-1), lower/upper bands, and ATR."""
+    h = ohlcv["High"].to_numpy(dtype=float)
+    l = ohlcv["Low"].to_numpy(dtype=float)
+    c = ohlcv["Close"].to_numpy(dtype=float)
+    hl2 = (h + l) / 2.0
+    prev_c = ohlcv["Close"].shift(1)
+    tr = pd.concat(
+        [ohlcv["High"] - ohlcv["Low"], (ohlcv["High"] - prev_c).abs(), (ohlcv["Low"] - prev_c).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr = tr.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean().bfill().to_numpy(dtype=float)
+    upper = hl2 + mult * atr
+    lower = hl2 - mult * atr
+    st_dir = np.ones(len(c), dtype=int)
+    f_up = upper.copy()
+    f_lo = lower.copy()
+    for i in range(max(1, period), len(c)):
+        f_up[i] = upper[i] if (upper[i] < f_up[i - 1] or c[i - 1] > f_up[i - 1]) else f_up[i - 1]
+        f_lo[i] = lower[i] if (lower[i] > f_lo[i - 1] or c[i - 1] < f_lo[i - 1]) else f_lo[i - 1]
+        if st_dir[i - 1] == 1:
+            st_dir[i] = -1 if c[i] < f_lo[i] else 1
+        else:
+            st_dir[i] = 1 if c[i] > f_up[i] else -1
+    return st_dir, f_lo, f_up, atr
+
+
+def _run_strategy_backtest(
+    ohlcv: pd.DataFrame,
+    oos_ts_list: list[pd.Timestamp],
+    oos_p_up: np.ndarray,
+    strategy: str,
+    round_trip_cost: float,
+    interval: str,
+    is_24x7: bool,
+    is_crypto: bool,
+) -> dict[str, Any]:
+    """Simulate the selected strategy chronologically across unseen OOS bars with slippage & vol-targeting."""
+    norm_strat = strategy.strip().upper()
+    if norm_strat not in QUANT_STRATEGIES:
+        norm_strat = "CRYPTO_TREND_PRO"
+
+    close_s = ohlcv["Close"]
+    high_s = ohlcv["High"]
+    low_s = ohlcv["Low"]
+    vol_s = ohlcv["Volume"]
+
+    c = close_s.to_numpy(dtype=float)
+    h = high_s.to_numpy(dtype=float)
+    l = low_s.to_numpy(dtype=float)
+
+    ema20 = close_s.ewm(span=20, adjust=False).mean().to_numpy(dtype=float)
+    ema50 = close_s.ewm(span=50, adjust=False).mean().to_numpy(dtype=float)
+    sma20 = close_s.rolling(20).mean().bfill().to_numpy(dtype=float)
+    sma200 = close_s.rolling(200).mean().bfill().to_numpy(dtype=float)
+    std20 = close_s.rolling(20).std().bfill().to_numpy(dtype=float)
+    bb_upper = sma20 + 2.0 * std20
+    bb_lower = sma20 - 2.0 * std20
+    bb_width = np.where(sma20 > 0, (4.0 * std20) / sma20, 0.0)
+    bb_width_med = pd.Series(bb_width, index=ohlcv.index).rolling(50).median().bfill().to_numpy(dtype=float)
+    bb_pos = np.where(std20 > 0, (c - bb_lower) / np.maximum(4.0 * std20, 1e-9), 0.5)
+
+    adx_s, dip_s, dim_s = _compute_adx(high_s, low_s, close_s, window=14)
+    adx_v = adx_s.to_numpy(dtype=float)
+    dip_v = dip_s.to_numpy(dtype=float)
+    dim_v = dim_s.to_numpy(dtype=float)
+
+    delta = close_s.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    loss = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi_v = (100.0 - (100.0 / (1.0 + rs))).where(loss > 0.0, np.where(gain > 0.0, 100.0, 50.0)).fillna(50.0).to_numpy(dtype=float)
+
+    st_dir, _, _, atr = _compute_supertrend(ohlcv, period=14, mult=3.0)
+    hi20_prev = high_s.shift(1).rolling(20).max().bfill().to_numpy(dtype=float)
+    lo20_prev = low_s.shift(1).rolling(20).min().bfill().to_numpy(dtype=float)
+    hi10_prev = high_s.shift(1).rolling(10).max().bfill().to_numpy(dtype=float)
+    lo10_prev = low_s.shift(1).rolling(10).min().bfill().to_numpy(dtype=float)
+
+    has_vol = bool((vol_s > 0).sum() > 30)
+    if has_vol:
+        vol_sma20 = vol_s.rolling(20).mean().replace(0.0, np.nan)
+        vol_ratio_v = (vol_s / vol_sma20).fillna(1.0).to_numpy(dtype=float)
+    else:
+        vol_ratio_v = np.ones(len(c), dtype=float)
+
+    table = BARS_PER_YEAR_24X7 if is_24x7 else BARS_PER_YEAR_EQUITY
+    bars_yr = table.get(interval, 252.0)
+    ret1 = close_s.pct_change().fillna(0.0).to_numpy(dtype=float)
+    roll_vol = pd.Series(ret1).rolling(20).std().bfill().to_numpy(dtype=float) * math.sqrt(bars_yr)
+    target_vol = 0.45 if is_crypto else 0.25
+
+    p_up_map: dict[pd.Timestamp, float] = {ts: float(oos_p_up[idx]) for idx, ts in enumerate(oos_ts_list)}
+    oos_start_ts = oos_ts_list[0] if oos_ts_list else ohlcv.index[0]
+    visible_start = ohlcv.index[max(0, len(ohlcv) - 220)]
+    idx_list = list(ohlcv.index)
+
+    start_bar = next((k for k, ts in enumerate(idx_list) if ts >= oos_start_ts), 60)
+    start_bar = max(60, start_bar)
+
+    # Track Long/Short (ls) + Long/Cash Spot (lf) + Gross + Buy&Hold
+    pos_ls = 0
+    entry_ls = 0.0
+    entry_idx_ls = 0
+    trail_ls = 0.0
+    entry_atr_ls = 0.0
+    bars_held_ls = 0
+
+    pos_lf = 0
+    trail_lf = 0.0
+    entry_lf = 0.0
+    entry_atr_lf = 0.0
+    bars_held_lf = 0
+
+    ls_rets: list[float] = []
+    gross_rets: list[float] = []
+    lf_rets: list[float] = []
+    bh_rets: list[float] = []
+    eq_dates: list[str] = []
+
+    completed_pnls: list[float] = []
+    trade_markers: list[dict[str, Any]] = []
+
+    def _entry_signals(i: int, p_up_val: float) -> tuple[bool, bool]:
+        if norm_strat == "CRYPTO_TREND_PRO":
+            long_ok = (
+                c[i] > ema50[i] and ema20[i] > ema50[i]
+                and adx_v[i] >= 18.0 and dip_v[i] > dim_v[i]
+                and c[i] >= hi20_prev[i] and p_up_val >= 0.44
+            )
+            short_ok = (
+                c[i] < ema50[i] and ema20[i] < ema50[i]
+                and adx_v[i] >= 20.0 and dim_v[i] > dip_v[i]
+                and c[i] <= lo20_prev[i] and (1.0 - p_up_val) >= 0.44
+            )
+            return long_ok, short_ok
+        if norm_strat == "CONFLUENCE_TREND_MOMENTUM":
+            long_ok = st_dir[i] == 1 and c[i] > ema50[i] and ema20[i] > ema50[i] and adx_v[i] >= 18.0 and p_up_val >= 0.48
+            short_ok = st_dir[i] == -1 and c[i] < ema50[i] and ema20[i] < ema50[i] and adx_v[i] >= 20.0 and (1.0 - p_up_val) >= 0.48
+            return long_ok, short_ok
+        if norm_strat == "MEAN_REVERSION_VWAP_RSI":
+            trend_floor = sma200[i] if len(c) >= 200 else ema50[i]
+            long_ok = c[i] > trend_floor and (rsi_v[i] <= 35.0 or bb_pos[i] <= 0.15) and p_up_val >= 0.46
+            short_ok = c[i] < ema50[i] and (rsi_v[i] >= 68.0 or bb_pos[i] >= 0.88) and (1.0 - p_up_val) >= 0.46
+            return long_ok, short_ok
+        # BREAKOUT_VOLATILITY_SQUEEZE
+        sq_window = bb_width[max(0, i - 3): i + 1]
+        med_window = bb_width_med[max(0, i - 3): i + 1]
+        in_squeeze = bool(np.any(sq_window <= med_window))
+        vol_ok = vol_ratio_v[i] >= 1.1 or adx_v[i] >= 18.0
+        long_ok = in_squeeze and c[i] > bb_upper[i] and vol_ok and p_up_val >= 0.48
+        short_ok = in_squeeze and c[i] < bb_lower[i] and vol_ok and (1.0 - p_up_val) >= 0.48
+        return long_ok, short_ok
+
+    def _should_exit(i: int, pos: int, entry_px: float, trail_px: float, entry_atr_val: float, held: int) -> tuple[bool, float, str]:
+        if norm_strat == "CRYPTO_TREND_PRO":
+            if pos == 1:
+                new_trail = max(trail_px, h[i - 1] - 2.6 * atr[i - 1])
+                if c[i] < new_trail:
+                    return True, new_trail, "CHANDELIER SL"
+                if c[i] < lo10_prev[i] or ema20[i] < ema50[i]:
+                    return True, new_trail, "TREND EXIT"
+                return False, new_trail, ""
+            new_trail = min(trail_px, l[i - 1] + 2.6 * atr[i - 1])
+            if c[i] > new_trail:
+                return True, new_trail, "CHANDELIER SL"
+            if c[i] > hi10_prev[i] or ema20[i] > ema50[i]:
+                return True, new_trail, "TREND EXIT"
+            return False, new_trail, ""
+        if norm_strat == "CONFLUENCE_TREND_MOMENTUM":
+            if pos == 1 and (st_dir[i] == -1 or c[i] < ema50[i]):
+                return True, trail_px, "SUPERTREND EXIT"
+            if pos == -1 and (st_dir[i] == 1 or c[i] > ema50[i]):
+                return True, trail_px, "SUPERTREND EXIT"
+            return False, trail_px, ""
+        if norm_strat == "MEAN_REVERSION_VWAP_RSI":
+            if pos == 1:
+                if c[i] >= sma20[i]:
+                    return True, trail_px, "TP HIT"
+                if c[i] <= entry_px - 2.0 * entry_atr_val:
+                    return True, trail_px, "SL HIT"
+                if held >= 15:
+                    return True, trail_px, "TIME EXIT"
+                return False, trail_px, ""
+            if c[i] <= sma20[i]:
+                return True, trail_px, "TP HIT"
+            if c[i] >= entry_px + 2.0 * entry_atr_val:
+                return True, trail_px, "SL HIT"
+            if held >= 15:
+                return True, trail_px, "TIME EXIT"
+            return False, trail_px, ""
+        # BREAKOUT_VOLATILITY_SQUEEZE
+        if pos == 1:
+            new_trail = max(trail_px, h[i - 1] - 2.2 * atr[i - 1])
+            if c[i] < new_trail or c[i] < sma20[i]:
+                return True, new_trail, "BREAKOUT EXIT"
+            return False, new_trail, ""
+        new_trail = min(trail_px, l[i - 1] + 2.2 * atr[i - 1])
+        if c[i] > new_trail or c[i] > sma20[i]:
+            return True, new_trail, "BREAKOUT EXIT"
+        return False, new_trail, ""
+
+    for i in range(start_bar, len(idx_list)):
+        ts = idx_list[i]
+        p_up_val = p_up_map.get(ts, 0.5)
+        scale = float(np.clip(target_vol / max(roll_vol[i - 1], 0.12), 0.30, 1.0))
+
+        # 1. Long/Short state machine
+        g_ret = 0.0
+        n_ret = 0.0
+        if pos_ls != 0:
+            bars_held_ls += 1
+            raw_r = ret1[i] if pos_ls == 1 else -ret1[i]
+            g_ret = scale * raw_r
+            n_ret = g_ret
+            do_exit, new_trail, reason = _should_exit(i, pos_ls, entry_ls, trail_ls, entry_atr_ls, bars_held_ls)
+            trail_ls = new_trail
+            if do_exit:
+                n_ret -= scale * (round_trip_cost / 2.0)
+                trade_pnl = ((c[i] / entry_ls - 1.0) if pos_ls == 1 else (1.0 - c[i] / entry_ls)) - round_trip_cost
+                completed_pnls.append(trade_pnl)
+                if ts >= visible_start or idx_list[entry_idx_ls] >= visible_start:
+                    trade_markers.append({
+                        "side": "BUY" if pos_ls == 1 else "SHORT",
+                        "entry_date": _format_bar_ts(idx_list[entry_idx_ls], interval),
+                        "entry_price": round(entry_ls, 4),
+                        "exit_date": _format_bar_ts(ts, interval),
+                        "exit_price": round(float(c[i]), 4),
+                        "exit_reason": reason,
+                        "confidence_pct": round(max(p_up_val, 1.0 - p_up_val) * 100.0, 1),
+                        "net_pnl_pct": round(trade_pnl * 100.0, 2),
+                    })
+                pos_ls = 0
+                bars_held_ls = 0
+        else:
+            long_ok, short_ok = _entry_signals(i, p_up_val)
+            if long_ok:
+                pos_ls = 1
+                entry_ls = float(c[i])
+                entry_idx_ls = i
+                entry_atr_ls = float(atr[i])
+                trail_ls = entry_ls - 2.6 * entry_atr_ls
+                bars_held_ls = 0
+                n_ret -= scale * (round_trip_cost / 2.0)
+            elif short_ok:
+                pos_ls = -1
+                entry_ls = float(c[i])
+                entry_idx_ls = i
+                entry_atr_ls = float(atr[i])
+                trail_ls = entry_ls + 2.6 * entry_atr_ls
+                bars_held_ls = 0
+                n_ret -= scale * (round_trip_cost / 2.0)
+
+        # 2. Long/Cash Spot state machine (for CoinDCX Spot & Long-Only)
+        lf_ret = 0.0
+        if pos_lf == 1:
+            bars_held_lf += 1
+            lf_ret = scale * ret1[i]
+            do_exit_lf, new_trail_lf, _ = _should_exit(i, 1, entry_lf, trail_lf, entry_atr_lf, bars_held_lf)
+            trail_lf = new_trail_lf
+            if do_exit_lf:
+                lf_ret -= scale * (round_trip_cost / 2.0)
+                pos_lf = 0
+                bars_held_lf = 0
+        else:
+            long_ok, _ = _entry_signals(i, p_up_val)
+            if long_ok:
+                pos_lf = 1
+                entry_lf = float(c[i])
+                entry_atr_lf = float(atr[i])
+                trail_lf = entry_lf - 2.6 * entry_atr_lf
+                bars_held_lf = 0
+                lf_ret -= scale * (round_trip_cost / 2.0)
+
+        ls_rets.append(n_ret)
+        gross_rets.append(g_ret)
+        lf_rets.append(lf_ret)
+        bh_rets.append(ret1[i])
+        eq_dates.append(_format_bar_ts(ts, interval))
+
+    # Record open active signal if still in a position at the final bar
+    active_position = "LONG" if pos_ls == 1 else ("SHORT" if pos_ls == -1 else "FLAT")
+
+    ls_arr = np.asarray(ls_rets, dtype=float) if ls_rets else np.zeros(1)
+    gross_arr = np.asarray(gross_rets, dtype=float) if gross_rets else np.zeros(1)
+    lf_arr = np.asarray(lf_rets, dtype=float) if lf_rets else np.zeros(1)
+    bh_arr = np.asarray(bh_rets, dtype=float) if bh_rets else np.zeros(1)
+
+    ls_equity = np.cumprod(1.0 + np.clip(ls_arr, -0.5, 0.5))
+    gross_equity = np.cumprod(1.0 + np.clip(gross_arr, -0.5, 0.5))
+    lf_equity = np.cumprod(1.0 + np.clip(lf_arr, -0.5, 0.5))
+    bh_equity = np.cumprod(1.0 + np.clip(bh_arr, -0.5, 0.5))
+
+    t_arr = np.asarray(completed_pnls, dtype=float)
+    trade_count = len(t_arr)
+    strat_win_pct = float(np.mean(t_arr > 0) * 100.0) if trade_count > 0 else None
+    avg_win_pct = float(np.mean(t_arr[t_arr > 0]) * 100.0) if np.any(t_arr > 0) else 0.0
+    avg_loss_pct = float(np.mean(t_arr[t_arr <= 0]) * 100.0) if np.any(t_arr <= 0) else 0.0
+    payoff_ratio = round(abs(avg_win_pct / avg_loss_pct), 2) if abs(avg_loss_pct) > 1e-6 else (2.5 if avg_win_pct > 0 else 0.0)
+
+    gp = float(np.sum(ls_arr[ls_arr > 0]))
+    gl = float(abs(np.sum(ls_arr[ls_arr < 0])))
+    profit_factor = round(gp / gl, 2) if gl > 1e-9 else (1.0 if gp == 0.0 else 9.99)
+
+    stride = max(1, len(eq_dates) // 180)
+    eq_indices = list(range(0, len(eq_dates), stride))
+    if eq_indices and eq_indices[-1] != len(eq_dates) - 1:
+        eq_indices.append(len(eq_dates) - 1)
+
+    equity_curve = [
+        {
+            "date": eq_dates[k],
+            "strategy_pct": round((float(ls_equity[k]) - 1.0) * 100.0, 2),
+            "gross_pct": round((float(gross_equity[k]) - 1.0) * 100.0, 2),
+            "long_flat_pct": round((float(lf_equity[k]) - 1.0) * 100.0, 2),
+            "buy_hold_pct": round((float(bh_equity[k]) - 1.0) * 100.0, 2),
+        }
+        for k in eq_indices
+    ]
+
+    return {
+        "strategy_trades": trade_count,
+        "strategy_win_pct": round(strat_win_pct, 1) if strat_win_pct is not None else None,
+        "avg_win_pct": round(avg_win_pct, 2),
+        "avg_loss_pct": round(avg_loss_pct, 2),
+        "payoff_ratio": payoff_ratio,
+        "profit_factor": profit_factor,
+        "sharpe_ratio": round(_compute_sharpe(ls_arr, 1, interval, is_24x7), 2),
+        "max_drawdown_pct": round(_compute_max_drawdown_pct(ls_equity), 1),
+        "ls_cum_ret_pct": round((float(ls_equity[-1]) - 1.0) * 100.0, 1),
+        "gross_cum_ret_pct": round((float(gross_equity[-1]) - 1.0) * 100.0, 1),
+        "lf_cum_ret_pct": round((float(lf_equity[-1]) - 1.0) * 100.0, 1),
+        "bh_cum_ret_pct": round((float(bh_equity[-1]) - 1.0) * 100.0, 1),
+        "active_position": active_position,
+        "trade_signals": trade_markers[-25:],
+        "equity_curve": equity_curve,
+    }
 
 TV_EXACT_MAP: dict[str, str] = {
     "^NSEI": "NSE:NIFTY",
@@ -1013,17 +1355,22 @@ def _build_trade_plan(
     capital: float,
     conf_threshold: float,
     risk_pct: float = 1.0,
-    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
+    strategy: str = "CRYPTO_TREND_PRO",
+    strategy_stats: dict[str, Any] | None = None,
+    is_crypto: bool = False,
 ) -> dict[str, Any]:
     """Evaluate institutional quant strategy rules + ATR/Quarter-Kelly risk management."""
     norm_strat = strategy.strip().upper()
     if norm_strat not in QUANT_STRATEGIES:
-        norm_strat = "CONFLUENCE_TREND_MOMENTUM"
+        norm_strat = "CRYPTO_TREND_PRO"
     is_buy = direction == "UP"
+    sl_mult = 2.5 if is_crypto else 1.8
+    tp1_mult = sl_mult * 2.0
+    tp2_mult = sl_mult * 3.5
     atr_step = max(float(factors["atr14"]) * math.sqrt(max(1, horizon)), last_close * 0.002)
-    sl_dist = 1.5 * atr_step
-    tp1_dist = 2.25 * atr_step  # 1.5R
-    tp2_dist = 3.5 * atr_step   # 2.33R
+    sl_dist = sl_mult * atr_step
+    tp1_dist = tp1_mult * atr_step
+    tp2_dist = tp2_mult * atr_step
 
     if is_buy:
         stop_loss = max(0.0001, last_close - sl_dist)
@@ -1039,75 +1386,107 @@ def _build_trade_plan(
     risk_amount = capital * (safe_risk_pct / 100.0)
     raw_units = risk_amount / risk_per_unit
 
-    # Quarter-Kelly sizing check based on OOS edge and 1.5R payoff ratio
-    win_prob = (high_conf_win_pct if high_conf_win_pct is not None else oos_win_pct) / 100.0
+    # Quarter-Kelly sizing check based on strategy expectancy & payoff ratio
+    stats = strategy_stats or {}
+    strat_trades = int(stats.get("strategy_trades", 0) or 0)
+    strat_win = stats.get("strategy_win_pct")
+    strat_payoff = float(stats.get("payoff_ratio", 0.0) or 0.0)
+    strat_pf = float(stats.get("profit_factor", 1.0) or 1.0)
+    active_pos = str(stats.get("active_position", "FLAT")).upper()
+
+    if strat_trades >= 3 and strat_win is not None and strat_payoff > 0:
+        win_prob = float(strat_win) / 100.0
+        kelly_rr = max(0.5, strat_payoff)
+    else:
+        win_prob = (high_conf_win_pct if high_conf_win_pct is not None else oos_win_pct) / 100.0
+        kelly_rr = tp1_dist / sl_dist
     rr1 = tp1_dist / sl_dist
-    full_kelly = win_prob - ((1.0 - win_prob) / max(0.5, rr1))
+    full_kelly = win_prob - ((1.0 - win_prob) / max(0.5, kelly_rr))
     quarter_kelly_pct = round(float(np.clip(full_kelly * 0.25 * 100.0, 0.0, 25.0)), 1)
 
-    # 6 Transparent Confluence Checks ("Reason to Trade / Wait")
+    # 6 Institutional Expectancy & Regime Checks ("Reason to Trade / Wait")
     checks: list[dict[str, str]] = []
     min_conf_pct = conf_threshold * 100.0
-
-    # 1. Model Confidence
-    c1_pass = predicted_win_pct >= min_conf_pct
-    checks.append({
-        "rule": "Ensemble Edge",
-        "status": "PASS" if c1_pass else "FAIL",
-        "detail": f"Model probability {predicted_win_pct:.1f}% ({'≥' if c1_pass else '<'} {min_conf_pct:.0f}% threshold).",
-    })
-
-    # 2. Net Expected Move > Slippage Cost
-    abs_move = abs(expected_move_pct)
-    c2_pass = abs_move > (round_trip_cost_pct * 1.5)
-    checks.append({
-        "rule": "Slippage Clearance",
-        "status": "PASS" if c2_pass else "FAIL",
-        "detail": f"Expected move {abs_move:.2f}% vs {round_trip_cost_pct:.2f}% round-trip slippage/fee.",
-    })
-
-    # 3. Walk-Forward OOS Accuracy
-    eff_oos = high_conf_win_pct if high_conf_win_pct is not None else oos_win_pct
-    c3_pass = eff_oos >= 50.0
-    checks.append({
-        "rule": "OOS Walk-Forward Win%",
-        "status": "PASS" if c3_pass else "FAIL",
-        "detail": f"Unseen test accuracy is {eff_oos:.1f}% (needs ≥ 50.0% to avoid overfit edge).",
-    })
-
-    # 4. Strategy-Specific Setup Check
     ema_bull = factors["ema9"] >= factors["ema21"]
+    sma_bull = factors["sma20"] >= factors["sma50"]
     di_bull = factors["di_plus"] >= factors["di_minus"]
-    adx_ok = factors["adx14"] >= 14.0
+    adx_val = factors["adx14"]
     rsi = factors["rsi14"]
     bb_pos = factors["bb_pos_pct"]
     vol_ratio = factors["volume_ratio_20d"]
+    pos_match = (is_buy and active_pos == "LONG") or ((not is_buy) and active_pos == "SHORT")
 
-    if norm_strat == "MEAN_REVERSION_VWAP_RSI":
+    # 1. Strategy Signal & Regime Alignment
+    if norm_strat == "CRYPTO_TREND_PRO":
+        regime_ok = (
+            (last_close > factors["sma50"] and sma_bull and ema_bull and adx_val >= 18.0 and di_bull)
+            if is_buy
+            else (last_close < factors["sma50"] and (not sma_bull) and (not ema_bull) and adx_val >= 20.0 and (not di_bull))
+        )
+        c1_pass = bool(pos_match or regime_ok)
+        checks.append({
+            "rule": "Strategy Signal & Regime",
+            "status": "PASS" if c1_pass else ("WARN" if (ema_bull == is_buy or adx_val >= 18.0) else "FAIL"),
+            "detail": f"Pos: {active_pos} | ADX {adx_val} | Close vs SMA50 {factors['dist_sma50_pct']:+.2f}%.",
+        })
+    elif norm_strat == "MEAN_REVERSION_VWAP_RSI":
         reversion_ok = (bb_pos <= 42.0 or factors["dist_vwap_pct"] <= 0.0) if is_buy else (bb_pos >= 58.0 or factors["dist_vwap_pct"] >= 0.0)
-        c4_pass = reversion_ok
+        c1_pass = bool(pos_match or reversion_ok)
         checks.append({
             "rule": "VWAP / BB Mean Reversion",
-            "status": "PASS" if c4_pass else "WARN",
-            "detail": f"BB %B {bb_pos}% | VWAP dist {factors['dist_vwap_pct']:+.2f}% | RSI {rsi}.",
+            "status": "PASS" if c1_pass else "WARN",
+            "detail": f"Pos: {active_pos} | BB %B {bb_pos}% | VWAP dist {factors['dist_vwap_pct']:+.2f}% | RSI {rsi}.",
         })
     elif norm_strat == "BREAKOUT_VOLATILITY_SQUEEZE":
         mom_aligned = ema_bull if is_buy else (not ema_bull)
-        vol_ok = vol_ratio >= 1.0 or factors["adx14"] >= 18.0
-        c4_pass = mom_aligned and vol_ok
+        vol_ok = vol_ratio >= 1.0 or adx_val >= 18.0
+        c1_pass = bool(pos_match or (mom_aligned and vol_ok))
         checks.append({
             "rule": "Volatility Squeeze & Vol",
-            "status": "PASS" if c4_pass else ("WARN" if mom_aligned or vol_ok else "FAIL"),
-            "detail": f"Vol {vol_ratio}x | BB Width {factors['bb_width_pct']}% | ADX {factors['adx14']}.",
+            "status": "PASS" if c1_pass else ("WARN" if mom_aligned or vol_ok else "FAIL"),
+            "detail": f"Pos: {active_pos} | Vol {vol_ratio}x | BB Width {factors['bb_width_pct']}% | ADX {adx_val}.",
         })
     else:
         aligned = (ema_bull or di_bull) if is_buy else ((not ema_bull) or (not di_bull))
-        c4_pass = adx_ok and aligned
+        c1_pass = bool(pos_match or (adx_val >= 14.0 and aligned))
         checks.append({
             "rule": "Trend & ADX Regime",
-            "status": "PASS" if c4_pass else ("WARN" if adx_ok or aligned else "FAIL"),
-            "detail": f"ADX {factors['adx14']} | EMA9 {'>' if ema_bull else '<'} EMA21 | VWAP dist {factors['dist_vwap_pct']:+.2f}%.",
+            "status": "PASS" if c1_pass else ("WARN" if adx_val >= 14.0 or aligned else "FAIL"),
+            "detail": f"Pos: {active_pos} | ADX {adx_val} | EMA9 {'>' if ema_bull else '<'} EMA21 | VWAP dist {factors['dist_vwap_pct']:+.2f}%.",
         })
+
+    # 2. Strategy Net Expectancy & Profit Factor
+    if strat_trades >= 3:
+        c2_pass = strat_pf >= 1.02
+        c2_status = "PASS" if c2_pass else "FAIL"
+        c2_detail = f"Net Profit Factor {strat_pf:.2f} across {strat_trades} closed trades (Payoff R:R {strat_payoff:.2f}x)."
+    else:
+        c2_pass = True
+        c2_status = "WARN"
+        c2_detail = f"Only {strat_trades} closed swing trades in window (PF {strat_pf:.2f}; needs >=3 for full expectancy proof)."
+    checks.append({
+        "rule": "Strategy Net Expectancy",
+        "status": c2_status,
+        "detail": c2_detail,
+    })
+
+    # 3. ML Meta-Filter & OOS Accuracy
+    eff_oos = high_conf_win_pct if high_conf_win_pct is not None else oos_win_pct
+    c3_pass = predicted_win_pct >= min_conf_pct and eff_oos >= 48.0
+    checks.append({
+        "rule": "ML Meta-Filter",
+        "status": "PASS" if c3_pass else ("WARN" if predicted_win_pct >= 50.0 else "FAIL"),
+        "detail": f"Ensemble prob {predicted_win_pct:.1f}% (threshold {min_conf_pct:.0f}%), OOS bar accuracy {eff_oos:.1f}%.",
+    })
+
+    # 4. Net Expected Move > Slippage Cost
+    abs_move = abs(expected_move_pct)
+    c4_pass = abs_move > (round_trip_cost_pct * 1.5)
+    checks.append({
+        "rule": "Slippage Clearance",
+        "status": "PASS" if c4_pass else "FAIL",
+        "detail": f"Expected move {abs_move:.2f}% vs {round_trip_cost_pct:.2f}% round-trip slippage/fee.",
+    })
 
     # 5. Oscillator Exhaustion Guard
     c5_pass = (rsi <= 76.0) if is_buy else (rsi >= 24.0)
@@ -1128,16 +1507,27 @@ def _build_trade_plan(
     })
 
     passed = sum(1 for c in checks if c["status"] == "PASS")
-    hard_ok = c1_pass and c2_pass and c3_pass and c5_pass and (not news_conflict)
+    hard_ok = c2_pass and c4_pass and c5_pass and (not news_conflict) and (c1_pass or c3_pass)
 
     if hard_ok and passed >= 4:
         decision = "TAKE BUY" if is_buy else "TAKE SELL SHORT"
-        headline = f"{decision} ({passed}/6 checks passed) — Risk capped at {safe_risk_pct:.2f}% with 1.5R–2.3R ATR targets."
+        spot_note = (
+            " CoinDCX Spot is Long-Only (short signal is for Futures/hedging; Spot stays in Cash)."
+            if (is_crypto and not is_buy)
+            else ""
+        )
+        headline = f"{decision} ({passed}/6 checks passed) — Risk capped at {safe_risk_pct:.2f}% with {rr1:.1f}R–{tp2_dist/sl_dist:.1f}R ATR targets.{spot_note}"
     else:
         decision = "NO TRADE (WAIT)"
         failed_rules = [c["rule"] for c in checks if c["status"] == "FAIL"]
         why = ", ".join(failed_rules) if failed_rules else "insufficient confluence"
         headline = f"NO TRADE ({passed}/6 passed) — Stand aside due to: {why}."
+
+    trailing_rule = (
+        "Chandelier 2.6× ATR trailing stop + 10-bar Donchian / EMA(20/50) exit; move Stop Loss to Breakeven at +1.0R."
+        if norm_strat == "CRYPTO_TREND_PRO"
+        else "Move Stop Loss to Breakeven at +1.0R; trail remaining size by 1.5× ATR(14)."
+    )
 
     return {
         "decision": decision,
@@ -1162,7 +1552,7 @@ def _build_trade_plan(
         "recommended_units": round(raw_units, 4 if raw_units < 10 else 2),
         "position_value": round(raw_units * last_close, 2),
         "kelly_pct": quarter_kelly_pct,
-        "trailing_rule": "Move Stop Loss to Breakeven at +1.0R; trail remaining size by 1.5× ATR(14).",
+        "trailing_rule": trailing_rule,
         "reasons": checks,
     }
 
@@ -1176,7 +1566,7 @@ def analyze_ticker(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
-    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
+    strategy: str = "CRYPTO_TREND_PRO",
     conf_threshold: float = 0.55,
     demo: bool = False,
     random_state: int = 42,
@@ -1190,6 +1580,7 @@ def analyze_ticker(
     effective_period = period or default_period_for_interval(norm_interval)
     resolved_market, display_name = _infer_market_and_name(clean_ticker, market)
     is_24x7 = resolved_market in {"CRYPTO", "FOREX"}
+    is_crypto = resolved_market == "CRYPTO"
 
     cost_bps = float(slippage_bps) if slippage_bps is not None else _default_slippage_bps(resolved_market)
     round_trip_cost = cost_bps / 10_000.0
@@ -1219,6 +1610,7 @@ def analyze_ticker(
     oos_dates: list[str] = []
     oos_true: list[int] = []
     oos_pred: list[int] = []
+    oos_p_up: list[float] = []
     oos_conf: list[float] = []
     oos_actual_ret: list[float] = []
 
@@ -1241,6 +1633,7 @@ def analyze_ticker(
             oos_dates.append(_format_bar_ts(ts, norm_interval))
             oos_true.append(int(y.iloc[tidx]))
             oos_pred.append(int(preds_fold[i]))
+            oos_p_up.append(float(p_up_fold[i]))
             oos_conf.append(float(conf_fold[i]))
             oos_actual_ret.append(float(fwd_ret.iloc[tidx]))
 
@@ -1272,24 +1665,16 @@ def analyze_ticker(
     down_win_pct = float(accuracy_score(y_true_arr[down_mask], y_pred_arr[down_mask]) * 100.0) if np.any(down_mask) else None
     baseline_up_pct = float(np.mean(y_true_arr == 1) * 100.0)
 
-    step = max(1, horizon)
-    step_idx = np.arange(0, total_trades, step)
-    step_actual = actual_ret_arr[step_idx]
-    step_pred = y_pred_arr[step_idx]
-
-    # Gross vs Slippage-Adjusted Net Returns
-    gross_ls_returns = np.where(step_pred == 1, step_actual, -step_actual)
-    net_ls_returns = gross_ls_returns - round_trip_cost
-    long_flat_returns = np.where(step_pred == 1, step_actual - round_trip_cost, 0.0)
-
-    ls_equity = np.cumprod(1.0 + np.clip(net_ls_returns, -0.5, 0.5))
-    gross_equity = np.cumprod(1.0 + np.clip(gross_ls_returns, -0.5, 0.5))
-    lf_equity = np.cumprod(1.0 + np.clip(long_flat_returns, -0.5, 0.5))
-    bh_equity = np.cumprod(1.0 + np.clip(step_actual, -0.5, 0.5))
-
-    gross_profit = float(np.sum(net_ls_returns[net_ls_returns > 0]))
-    gross_loss = float(abs(np.sum(net_ls_returns[net_ls_returns < 0])))
-    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 1e-9 else 9.99
+    bt = _run_strategy_backtest(
+        ohlcv=ohlcv,
+        oos_ts_list=oos_ts_list,
+        oos_p_up=np.asarray(oos_p_up, dtype=float),
+        strategy=strategy,
+        round_trip_cost=round_trip_cost,
+        interval=norm_interval,
+        is_24x7=is_24x7,
+        is_crypto=is_crypto,
+    )
 
     final_clf = build_ensemble(random_state=random_state)
     final_clf.fit(X, y)
@@ -1343,6 +1728,8 @@ def analyze_ticker(
         conf_threshold=conf_threshold,
         risk_pct=risk_pct,
         strategy=strategy,
+        strategy_stats=bt,
+        is_crypto=is_crypto,
     )
 
     if direction == "UP" and news["condition"] == "BULLISH":
@@ -1391,33 +1778,8 @@ def analyze_ticker(
         for idx, row in chart_tail.iterrows()
     ]
 
-    trade_signals = _simulate_oos_trade_markers(
-        ohlcv=ohlcv,
-        oos_ts_list=oos_ts_list,
-        oos_pred=y_pred_arr,
-        oos_conf=conf_arr,
-        horizon=horizon,
-        conf_threshold=conf_threshold,
-        round_trip_cost=round_trip_cost,
-        interval=norm_interval,
-    )
-
-    step_dates = [oos_dates[i] for i in step_idx]
-    stride = max(1, len(step_dates) // 180)
-    eq_indices = list(range(0, len(step_dates), stride))
-    if eq_indices and eq_indices[-1] != len(step_dates) - 1:
-        eq_indices.append(len(step_dates) - 1)
-
-    equity_curve = [
-        {
-            "date": step_dates[i],
-            "strategy_pct": round((float(ls_equity[i]) - 1.0) * 100.0, 2),
-            "gross_pct": round((float(gross_equity[i]) - 1.0) * 100.0, 2),
-            "long_flat_pct": round((float(lf_equity[i]) - 1.0) * 100.0, 2),
-            "buy_hold_pct": round((float(bh_equity[i]) - 1.0) * 100.0, 2),
-        }
-        for i in eq_indices
-    ]
+    trade_signals = bt["trade_signals"]
+    equity_curve = bt["equity_curve"]
 
     from brokers import map_ticker_to_coindcx_pair, map_ticker_to_zerodha_symbol
 
@@ -1463,13 +1825,19 @@ def analyze_ticker(
             "up_win_pct": round(up_win_pct, 1) if up_win_pct is not None else None,
             "down_win_pct": round(down_win_pct, 1) if down_win_pct is not None else None,
             "baseline_up_pct": round(baseline_up_pct, 1),
-            "strategy_cum_ret_pct": round((float(ls_equity[-1]) - 1.0) * 100.0, 1),
-            "gross_cum_ret_pct": round((float(gross_equity[-1]) - 1.0) * 100.0, 1),
-            "long_flat_cum_ret_pct": round((float(lf_equity[-1]) - 1.0) * 100.0, 1),
-            "buy_hold_cum_ret_pct": round((float(bh_equity[-1]) - 100.0 / 100.0) * 100.0, 1),
-            "sharpe_ratio": round(_compute_sharpe(net_ls_returns, horizon, norm_interval, is_24x7), 2),
-            "profit_factor": profit_factor,
-            "max_drawdown_pct": round(_compute_max_drawdown_pct(ls_equity), 1),
+            "strategy_trades": bt["strategy_trades"],
+            "strategy_win_pct": bt["strategy_win_pct"],
+            "avg_win_pct": bt["avg_win_pct"],
+            "avg_loss_pct": bt["avg_loss_pct"],
+            "payoff_ratio": bt["payoff_ratio"],
+            "active_signal": bt["active_position"],
+            "strategy_cum_ret_pct": bt["ls_cum_ret_pct"],
+            "gross_cum_ret_pct": bt["gross_cum_ret_pct"],
+            "long_flat_cum_ret_pct": bt["lf_cum_ret_pct"],
+            "buy_hold_cum_ret_pct": bt["bh_cum_ret_pct"],
+            "sharpe_ratio": bt["sharpe_ratio"],
+            "profit_factor": bt["profit_factor"],
+            "max_drawdown_pct": bt["max_drawdown_pct"],
             "oos_start_date": oos_dates[0],
             "oos_end_date": oos_dates[-1],
         },

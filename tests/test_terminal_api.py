@@ -123,6 +123,14 @@ def test_brokers_strategies_tv_and_10y_backtest() -> None:
     assert res_10y["backtest_5y"]["history_bars"] == 2500
     assert res_10y["strategy"] == "MEAN_REVERSION_VWAP_RSI"
 
+    res_pro = analyze_ticker("BTC-USD", market="CRYPTO", period="5y", strategy="CRYPTO_TREND_PRO", demo=True)
+    assert res_pro["strategy"] == "CRYPTO_TREND_PRO"
+    assert res_pro["trade_plan"]["strategy"] == "CRYPTO_TREND_PRO"
+    bt_pro = res_pro["backtest_5y"]
+    assert bt_pro["strategy_trades"] >= 0
+    assert bt_pro["payoff_ratio"] >= 0.0
+    assert bt_pro["strategy_cum_ret_pct"] <= bt_pro["gross_cum_ret_pct"] + 0.2
+
     res_brk = analyze_ticker("BTC-USD", period="5y", strategy="BREAKOUT_VOLATILITY_SQUEEZE", demo=True)
     assert res_brk["tradingview_symbol"] == "BINANCE:BTCUSDT"
     assert res_brk["coindcx_pair"] == "B-BTC_USDT"

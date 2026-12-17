@@ -174,7 +174,7 @@ def _get_or_analyze(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
-    strategy: str = "CONFLUENCE_TREND_MOMENTUM",
+    strategy: str = "CRYPTO_TREND_PRO",
     refresh: bool = False,
     demo: bool = False,
 ) -> dict[str, Any]:
@@ -228,7 +228,7 @@ def analyze(
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
     capital: float | None = Query(default=None, gt=0.0),
     risk_pct: float = Query(default=1.0, ge=0.25, le=5.0),
-    strategy: str = Query(default="CONFLUENCE_TREND_MOMENTUM"),
+    strategy: str = Query(default="CRYPTO_TREND_PRO"),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
@@ -317,6 +317,7 @@ def scan_markets(
     interval: str = Query(default="1d"),
     period: str | None = Query(default=None),
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
+    strategy: str = Query(default="CRYPTO_TREND_PRO"),
     full: bool = Query(default=False),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
@@ -340,6 +341,7 @@ def scan_markets(
                 interval=norm_interval,
                 period=period,
                 slippage_bps=slippage_bps,
+                strategy=strategy,
                 refresh=refresh,
                 demo=demo,
             )
@@ -470,7 +472,7 @@ class ExecuteOrderRequest(BaseModel):
     ticker: str
     side: str
     quantity: float = Field(gt=0.0)
-    strategy: str = Field(default="CONFLUENCE_TREND_MOMENTUM")
+    strategy: str = Field(default="CRYPTO_TREND_PRO")
     entry_price: float = Field(gt=0.0)
     stop_loss: float = Field(gt=0.0)
     take_profit: float = Field(gt=0.0)
