@@ -59,21 +59,213 @@
           <button class="seg-btn" data-period="7y">7Y</button>
           <button class="seg-btn" data-period="10y">10Y</button>
         </div>
-        <button class="scan-launch-btn" id="toggle-scanner-btn" title="Scan India, Nifty 50, Global, Crypto, FX & Metals">⚡ SCANNER</button>
+        <button class="scan-launch-btn" id="toggle-scanner-btn" title="Open Trade-Ready Signal Screener">⚡ SIGNALS</button>
         <button class="action-btn" id="refresh-btn" title="Bypass cache & recompute">↻</button>
       </div>
     </header>
+
+    <!-- Primary Top Section Navigation (Home + Per-Market Sections) -->
+    <nav class="site-nav" id="site-nav" aria-label="Primary Sections">
+      <button class="site-nav-btn active" data-section="HOME">🏠 Home</button>
+      <button class="site-nav-btn" data-section="SIGNALS">⚡ Trade Signals</button>
+      <button class="site-nav-btn" data-section="INDIA">🇮🇳 India / Nifty</button>
+      <button class="site-nav-btn" data-section="CRYPTO">₿ Crypto</button>
+      <button class="site-nav-btn" data-section="GLOBAL">🌎 Global Stocks</button>
+      <button class="site-nav-btn" data-section="COMMODITIES">🪙 Commodities</button>
+      <button class="site-nav-btn" data-section="FOREX">💱 Forex</button>
+      <button class="site-nav-btn" data-section="NEWS">📰 News &amp; Globe</button>
+      <button class="site-nav-btn" data-section="BROKER">💼 Paper &amp; Broker</button>
+    </nav>
 
     <!-- Live Market Ticker Tape -->
     <div class="ticker-tape" id="ticker-tape">
       <div class="tape-label">MARKET PULSE</div>
       <div class="tape-items" id="tape-items">
-        <span class="tape-loading">Loading India, Global, Gold, Silver, FX &amp; Crypto quotes...</span>
+        <span class="tape-loading">Loading India, Global, Gold, Silver, Crude Oil, FX &amp; Crypto quotes...</span>
       </div>
     </div>
 
-    <!-- Main 2-Column Terminal Grid -->
-    <div class="workspace-grid">
+    <!-- Global Status / Error Banner -->
+    <div class="banner hidden" id="status-banner" style="margin: 10px 14px 0;"></div>
+
+    <!-- VIEW 1: HOME OVERVIEW -->
+    <section class="section-view" id="home-view">
+      <div class="home-hero panel-box">
+        <div class="home-hero-top">
+          <div>
+            <div class="kpi-label">INSTITUTIONAL MULTI-ASSET QUANT TERMINAL</div>
+            <h1 class="home-title">Trade-Ready Signals, Exact Position Sizing &amp; Clean Market Sections</h1>
+            <p class="home-subtitle">
+              Every trade card below filters Crypto, Indian Stocks, Global Stocks, Commodities, and Forex where the selected quant strategy is profitable out-of-sample, showing your exact Qty, Stop Loss, Target 1 &amp; Target 2 profit/loss in amount and %, plus why to take or skip the trade.
+            </p>
+          </div>
+          <div class="home-hero-actions">
+            <button class="cmd-btn" id="home-open-signals-btn">⚡ OPEN FULL SCREENER</button>
+            <button class="action-btn" id="home-open-broker-btn">💼 PAPER PORTFOLIO</button>
+          </div>
+        </div>
+        <div class="home-stats-row">
+          <div class="home-stat-card">
+            <span>TRADE-READY NOW</span>
+            <strong class="up-text" id="home-stat-ready">--</strong>
+            <small>Strategy Working + Signal Active</small>
+          </div>
+          <div class="home-stat-card">
+            <span>STRATEGY PROFITABLE</span>
+            <strong class="cyan" id="home-stat-working">--</strong>
+            <small>Net PF ≥ 1.02 After Slippage</small>
+          </div>
+          <div class="home-stat-card">
+            <span>ACTIVE QUANT STRATEGY</span>
+            <strong class="amber" id="home-stat-strategy">CRYPTO_TREND_PRO</strong>
+            <small id="home-stat-timeframe">1D · 5Y Lookback</small>
+          </div>
+          <div class="home-stat-card">
+            <span>CAPITAL / RISK SETTING</span>
+            <strong id="home-stat-capital">10,000 (AMOUNT)</strong>
+            <small>Instant Qty, Loss &amp; Profit Calc</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="market-cards-grid">
+        <button class="market-nav-card" data-jump-section="INDIA">
+          <div class="mnc-head"><span class="market-badge">🇮🇳 INDIA</span><span class="amber">NSE / NFO</span></div>
+          <strong>India &amp; NIFTY 50 Desk</strong>
+          <p>NIFTY 50, BankNifty, Reliance, Suzlon, HAL &amp; 50+ Indian stocks with Zerodha MIS/NFO levels.</p>
+          <span class="mnc-cta">Open India Market →</span>
+        </button>
+        <button class="market-nav-card" data-jump-section="CRYPTO">
+          <div class="mnc-head"><span class="market-badge">₿ CRYPTO</span><span class="cyan">24/7 COINDCX</span></div>
+          <strong>Crypto Trading Desk</strong>
+          <p>Bitcoin, Ethereum, Solana, BNB, XRP, Worldcoin &amp; 25 coins with Spot Long/Cash + Chandelier ATR.</p>
+          <span class="mnc-cta">Open Crypto Market →</span>
+        </button>
+        <button class="market-nav-card" data-jump-section="GLOBAL">
+          <div class="mnc-head"><span class="market-badge">🌎 GLOBAL</span><span class="up-text">US / EU / APAC</span></div>
+          <strong>Global Blue Chips &amp; Indices</strong>
+          <p>S&amp;P 500, NASDAQ, NVIDIA, Apple, Microsoft, TSMC, ASML &amp; Top 50 global equities.</p>
+          <span class="mnc-cta">Open Global Market →</span>
+        </button>
+        <button class="market-nav-card" data-jump-section="COMMODITIES">
+          <div class="mnc-head"><span class="market-badge">🪙 COMMODITIES</span><span class="amber">METALS &amp; ENERGY</span></div>
+          <strong>Gold, Silver, Crude Oil &amp; Metals</strong>
+          <p>Gold, Silver, WTI &amp; Brent Crude, Natural Gas, Copper, plus India Gold/Silver BeES ETFs.</p>
+          <span class="mnc-cta">Open Commodities →</span>
+        </button>
+        <button class="market-nav-card" data-jump-section="FOREX">
+          <div class="mnc-head"><span class="market-badge">💱 FOREX</span><span class="cyan">GLOBAL FX</span></div>
+          <strong>Currency Pairs &amp; DXY</strong>
+          <p>USD/INR, EUR/USD, GBP/USD, USD/JPY, AUD/USD, EUR/INR &amp; US Dollar Index forecasts.</p>
+          <span class="mnc-cta">Open Forex Market →</span>
+        </button>
+        <button class="market-nav-card" data-jump-section="NEWS">
+          <div class="mnc-head"><span class="market-badge">📰 MACRO</span><span class="up-text">LIVE WIRE</span></div>
+          <strong>Multi-Sector News &amp; Global Earth</strong>
+          <p>Live Geopolitics, Business, Indian &amp; Crypto headlines plus 3D country radar &amp; photo news.</p>
+          <span class="mnc-cta">Open News &amp; Globe →</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- VIEW 2: ACTIONABLE TRADE-READY SCREENER & POSITION CALCULATOR (Shown on HOME & SIGNALS) -->
+    <section class="section-view" id="signals-view">
+      <div class="panel-box screener-panel-main" id="trade-screener-panel">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="panel-title">⚡ STRATEGY-VERIFIED TRADE SCREENER &amp; QTY / P&amp;L CALCULATOR</span>
+            <span class="panel-meta" id="screener-meta">Scanning top assets across Crypto, India, Global, Commodities &amp; Forex...</span>
+          </div>
+          <div class="scanner-controls">
+            <select class="scanner-select" id="screener-strategy-select" aria-label="Screener Quant Strategy">
+              <option value="CRYPTO_TREND_PRO" selected>Strategy: Crypto &amp; Equity Trend Pro (Donchian + Chandelier ATR)</option>
+              <option value="CONFLUENCE_TREND_MOMENTUM">Strategy: SuperTrend + Dual-EMA Momentum</option>
+              <option value="MEAN_REVERSION_VWAP_RSI">Strategy: Mean Reversion (VWAP + Bollinger + RSI)</option>
+              <option value="BREAKOUT_VOLATILITY_SQUEEZE">Strategy: Volatility Squeeze + Volume Breakout</option>
+            </select>
+            <select class="scanner-select" id="screener-filter-select" aria-label="Filter Signal Status">
+              <option value="TRADE_READY" selected>Show: Trade Ready (Signal + Strategy Working)</option>
+              <option value="ACTIONABLE">Show: All BUY / SELL SHORT Signals</option>
+              <option value="BUY">Show: TAKE BUY Only (Spot-Friendly)</option>
+              <option value="SHORT">Show: TAKE SELL SHORT Only</option>
+              <option value="ALL">Show: All Scanned Assets</option>
+            </select>
+            <select class="scanner-select" id="screener-sort-select" aria-label="Sort Screener Cards">
+              <option value="ready">Sort: Trade-Ready First</option>
+              <option value="pf">Sort: Profit Factor</option>
+              <option value="ret">Sort: Strategy Net Return %</option>
+              <option value="rr">Sort: Target 1 R:R</option>
+              <option value="conf">Sort: Ensemble Prob %</option>
+            </select>
+            <button class="cmd-btn" id="screener-scan-btn">⚡ SCAN NOW</button>
+            <button class="action-btn" id="screener-deep-btn" title="Scan every asset in the selected market scope">DEEP SCAN</button>
+          </div>
+        </div>
+
+        <!-- Market Scope Filter Strip -->
+        <div class="screener-filter-row">
+          <div class="scanner-group" id="screener-market-group">
+            <button class="seg-btn active" data-screener-market="ALL">ALL MARKETS</button>
+            <button class="seg-btn" data-screener-market="CRYPTO">CRYPTO</button>
+            <button class="seg-btn" data-screener-market="INDIA">INDIA</button>
+            <button class="seg-btn" data-screener-market="NIFTY50">NIFTY 50</button>
+            <button class="seg-btn" data-screener-market="GLOBAL">GLOBAL STOCKS</button>
+            <button class="seg-btn" data-screener-market="COMMODITIES">COMMODITIES</button>
+            <button class="seg-btn" data-screener-market="FOREX">FOREX</button>
+          </div>
+        </div>
+
+        <!-- Interactive Trade Amount & Risk Calculator Bar -->
+        <div class="calc-bar" id="calc-bar">
+          <div class="calc-mode-block">
+            <span class="ctrl-label">SIZING MODE</span>
+            <div class="scanner-group" id="calc-mode-group">
+              <button class="seg-btn active" data-calc-mode="AMOUNT" title="Calculate Qty directly from the amount you invest in each trade">BY TRADE AMOUNT</button>
+              <button class="seg-btn" data-calc-mode="RISK" title="Size Qty so hitting Stop Loss equals Risk % of your Capital">BY RISK % OF CAPITAL</button>
+            </div>
+          </div>
+
+          <label class="calc-input-label">
+            <span>AMOUNT PER TRADE / CAPITAL (₹ / $)</span>
+            <input type="number" id="calc-amount-input" value="10000" min="100" step="500" />
+          </label>
+
+          <div class="calc-quick-chips" id="calc-quick-chips" title="Quick select trade amount">
+            <button class="seg-btn" data-calc-amt="1000">1K</button>
+            <button class="seg-btn" data-calc-amt="5000">5K</button>
+            <button class="seg-btn active" data-calc-amt="10000">10K</button>
+            <button class="seg-btn" data-calc-amt="25000">25K</button>
+            <button class="seg-btn" data-calc-amt="50000">50K</button>
+            <button class="seg-btn" data-calc-amt="100000">100K</button>
+          </div>
+
+          <label class="calc-input-label" id="calc-risk-wrap">
+            <span>MAX RISK % (AT SL)</span>
+            <input type="number" id="calc-risk-input" value="1.0" min="0.25" max="5.0" step="0.25" />
+          </label>
+
+          <div class="calc-formula-hint" id="calc-formula-hint">
+            Qty = Amount ÷ Entry · Exact SL loss &amp; TP1/TP2 profit calculated below
+          </div>
+        </div>
+
+        <!-- Summary Metrics Strip -->
+        <div class="screener-summary-bar" id="screener-summary-bar">
+          <span>Scanned: <strong id="sum-scanned">0</strong></span>
+          <span>Strategy Working: <strong class="cyan" id="sum-working">0</strong></span>
+          <span>Actionable Signals: <strong class="amber" id="sum-actionable">0</strong></span>
+          <span>Trade Ready: <strong class="up-text" id="sum-ready">0</strong></span>
+        </div>
+
+        <!-- Trade Signal Cards Grid -->
+        <div class="screener-cards-grid" id="screener-cards-grid">
+          <div class="scanner-empty">Loading strategy-verified signals across Crypto, Stocks, Commodities &amp; Forex...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: DEDICATED MARKET WORKSPACE (India / Crypto / Global / Commodities / Forex) -->
+    <div class="workspace-grid hidden" id="market-workspace">
       <!-- Left Watchlist Sidebar -->
       <aside class="sidebar">
         <div class="sidebar-header">
@@ -86,7 +278,7 @@
           <button class="tab-btn" data-market="GLOBAL">GLOBAL</button>
           <button class="tab-btn" data-market="CRYPTO">CRYPTO</button>
           <button class="tab-btn" data-market="FOREX">FOREX</button>
-          <button class="tab-btn" data-market="METALS">GOLD/SIL</button>
+          <button class="tab-btn" data-market="METALS">COMMODITIES</button>
         </div>
         <div class="watchlist-search-wrap">
           <input id="watchlist-filter" type="text" placeholder="Filter ticker or company..." spellcheck="false" />
@@ -102,6 +294,18 @@
 
       <!-- Main Analytics Area -->
       <main class="main-panel">
+        <!-- Market Desk Header -->
+        <div class="market-section-bar" id="market-section-bar">
+          <div>
+            <strong id="market-section-title">INDIA &amp; NIFTY 50 DESK</strong>
+            <span class="panel-meta" id="market-section-subtitle">Select any instrument on the left or run signals filtered to this market</span>
+          </div>
+          <div class="market-section-actions">
+            <button class="action-btn" id="market-filter-signals-btn">⚡ FILTER TRADE SIGNALS FOR THIS MARKET</button>
+            <button class="action-btn" id="market-to-broker-btn">💼 OPEN PAPER &amp; BROKER DESK</button>
+          </div>
+        </div>
+
         <!-- Asset Title Strip -->
         <section class="asset-header" id="asset-header">
           <div class="asset-identity">
@@ -117,66 +321,7 @@
           </div>
         </section>
 
-        <!-- Error / Loading Banner -->
-        <div class="banner hidden" id="status-banner"></div>
-
-        <!-- Multi-Market On-Demand Scanner Panel -->
-        <section class="panel-box scanner-panel hidden" id="scanner-panel">
-          <div class="panel-head scanner-head">
-            <div>
-              <span class="panel-title">MULTI-MARKET LIVE SCANNER</span>
-              <span class="panel-meta" id="scanner-meta">Tap RUN SCAN to check India, Top 50 Global, Crypto, FX &amp; Metals</span>
-            </div>
-            <div class="scanner-controls">
-              <div class="scanner-group" id="scan-market-group">
-                <button class="seg-btn active" data-scan-market="ALL">ALL</button>
-                <button class="seg-btn" data-scan-market="NIFTY50">NIFTY 50</button>
-                <button class="seg-btn" data-scan-market="INDIA">INDIA</button>
-                <button class="seg-btn" data-scan-market="GLOBAL">GLOBAL</button>
-                <button class="seg-btn" data-scan-market="CRYPTO">CRYPTO</button>
-                <button class="seg-btn" data-scan-market="FOREX">FOREX</button>
-                <button class="seg-btn" data-scan-market="METALS">METALS</button>
-              </div>
-              <div class="scanner-group" id="scan-dir-group">
-                <button class="seg-btn active" data-scan-dir="ALL">ALL</button>
-                <button class="seg-btn" data-scan-dir="TAKE">ACTIONABLE</button>
-                <button class="seg-btn" data-scan-dir="UP">▲ UP</button>
-                <button class="seg-btn" data-scan-dir="DOWN">▼ DOWN</button>
-              </div>
-              <select class="scanner-select" id="scan-sort-select" aria-label="Sort scanner results">
-                <option value="action">Sort: Trade Signal</option>
-                <option value="conf">Sort: Model Prob %</option>
-                <option value="oos">Sort: OOS Win %</option>
-                <option value="move">Sort: Exp Move %</option>
-              </select>
-              <button class="cmd-btn" id="run-scan-btn">RUN SCAN</button>
-              <button class="action-btn" id="close-scanner-btn" title="Hide scanner">✕</button>
-            </div>
-          </div>
-          <div class="scanner-table-wrap">
-            <table class="scanner-table">
-              <thead>
-                <tr>
-                  <th>Instrument</th>
-                  <th>Market</th>
-                  <th>Price</th>
-                  <th>Trade Decision</th>
-                  <th>Prob %</th>
-                  <th>OOS Win %</th>
-                  <th>Entry / SL / TP1</th>
-                  <th>News</th>
-                </tr>
-              </thead>
-              <tbody id="scanner-tbody">
-                <tr>
-                  <td colspan="8" class="scanner-empty">Select a market scope and tap <strong>RUN SCAN</strong>.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- TAKE TRADE OR NOT + Risk Management Banner -->
+        <!-- TAKE TRADE OR NOT + Risk Management & P&L Banner -->
         <section class="trade-decision-box" id="trade-decision-box">
           <div class="decision-left">
             <div class="kpi-label">QUANT STRATEGY &amp; TRADE EXECUTION ENGINE</div>
@@ -201,166 +346,19 @@
           <div class="decision-levels">
             <div class="lvl-cell"><span>ENTRY PRICE</span><strong id="lvl-entry">--</strong></div>
             <div class="lvl-cell"><span class="down-text">STOP LOSS</span><strong class="down-text" id="lvl-sl">--</strong></div>
-            <div class="lvl-cell"><span class="up-text">TARGET 1 (1.5R)</span><strong class="up-text" id="lvl-tp1">--</strong></div>
-            <div class="lvl-cell"><span class="up-text">TARGET 2 (2.3R)</span><strong class="up-text" id="lvl-tp2">--</strong></div>
+            <div class="lvl-cell"><span class="up-text" id="lvl-tp1-label">TARGET 1</span><strong class="up-text" id="lvl-tp1">--</strong></div>
+            <div class="lvl-cell"><span class="up-text" id="lvl-tp2-label">TARGET 2</span><strong class="up-text" id="lvl-tp2">--</strong></div>
             <div class="lvl-cell"><span>RISK % TO TAKE</span><strong class="amber" id="lvl-risk-take">--</strong></div>
             <div class="lvl-cell"><span>POSITION SIZE</span><strong class="cyan" id="lvl-size">--</strong></div>
           </div>
           <div class="risk-inputs">
-            <label>CAPITAL <input type="number" id="capital-input" value="100000" min="100" step="1000" /></label>
+            <label>AMOUNT / CAP <input type="number" id="capital-input" value="10000" min="100" step="500" /></label>
             <label>RISK % <input type="number" id="risk-pct-input" value="1.0" min="0.25" max="5.0" step="0.25" /></label>
             <label>SLIPPAGE (BPS) <input type="number" id="slippage-input" value="4" min="0" max="100" step="1" /></label>
             <button class="action-btn" id="apply-risk-btn">APPLY</button>
           </div>
-        </section>
-
-        <!-- Broker Trade Execution & Connectors (Paper / CoinDCX / Zerodha Nifty & F&O) -->
-        <section class="panel-box broker-panel" id="broker-panel">
-          <div class="panel-head chart-head-wrap">
-            <div>
-              <span class="panel-title">QUANT TRADE EXECUTION · COINDCX (CRYPTO) &amp; ZERODHA KITE (NIFTY INTRADAY / F&amp;O)</span>
-              <span class="panel-meta" id="broker-status-line">Paper Sim Ready · CoinDCX &amp; Zerodha API Connectors</span>
-            </div>
-            <div class="overlay-toggles">
-              <div class="scanner-group" id="broker-select-group">
-                <button class="seg-btn active" data-broker="PAPER">PAPER SIM</button>
-                <button class="seg-btn" data-broker="COINDCX">COINDCX (CRYPTO)</button>
-                <button class="seg-btn" data-broker="ZERODHA">ZERODHA (NIFTY / F&amp;O)</button>
-              </div>
-              <button class="action-btn hidden" id="auth-lock-btn">🔒 UNLOCK</button>
-              <button class="action-btn" id="toggle-creds-btn">⚙ COINDCX / API KEYS</button>
-            </div>
-          </div>
-
-          <!-- Optional Session Broker Credentials Drawer -->
-          <div class="creds-drawer hidden" id="creds-drawer">
-            <div class="creds-grid">
-              <div class="creds-col">
-                <div class="kpi-label">1. COINDCX API (CRYPTO SPOT — DISABLE WITHDRAWALS ON YOUR KEY)</div>
-                <input type="text" id="cdx-key-input" placeholder="CoinDCX API Key" autocomplete="off" />
-                <input type="password" id="cdx-secret-input" placeholder="CoinDCX API Secret" autocomplete="off" />
-                <div class="creds-actions">
-                  <button class="cmd-btn" id="save-creds-btn">SAVE SESSION KEYS</button>
-                  <button class="action-btn" id="test-cdx-btn">CHECK COINDCX BALANCE</button>
-                </div>
-                <div class="panel-meta" id="cdx-balance-line">Enter CoinDCX API Key + Secret (Read + Trade only, Withdrawals OFF).</div>
-              </div>
-              <div class="creds-col">
-                <details>
-                  <summary class="kpi-label" style="cursor:pointer;">2. ZERODHA KITE CONNECT V3 (OPTIONAL — NSE / NFO)</summary>
-                  <div class="creds-col" style="margin-top:8px;">
-                    <input type="text" id="kite-key-input" placeholder="Zerodha API Key" autocomplete="off" />
-                    <input type="password" id="kite-secret-input" placeholder="Zerodha API Secret" autocomplete="off" />
-                    <input type="text" id="kite-req-token-input" placeholder="Paste request_token after Kite login" autocomplete="off" />
-                    <input type="password" id="kite-access-token-input" placeholder="Or paste daily Access Token directly" autocomplete="off" />
-                    <a class="action-btn hidden" id="kite-login-link" href="#" target="_blank" rel="noopener noreferrer">OPEN ZERODHA LOGIN ↗</a>
-                  </div>
-                </details>
-              </div>
-            </div>
-            <div class="creds-actions">
-              <span class="panel-meta" id="creds-feedback">Keys stay in server RAM only for this session. Protected by APP_PASSWORD on cloud deploys.</span>
-            </div>
-          </div>
-
-          <!-- Order Ticket Form -->
-          <div class="exec-ticket-grid">
-            <label>SIDE
-              <select id="exec-side">
-                <option value="BUY">BUY (LONG)</option>
-                <option value="SELL">SELL (SHORT / EXIT)</option>
-              </select>
-            </label>
-            <label>EXCHANGE / SEGMENT
-              <select id="exec-exchange">
-                <option value="NSE">NSE (Equity Intraday)</option>
-                <option value="NFO">NFO (Nifty / BankNifty F&amp;O)</option>
-                <option value="BSE">BSE</option>
-                <option value="COINDCX">COINDCX (Crypto)</option>
-              </select>
-            </label>
-            <label>PRODUCT
-              <select id="exec-product">
-                <option value="MIS">MIS (Intraday)</option>
-                <option value="NRML">NRML (F&amp;O Carry)</option>
-                <option value="CNC">CNC (Delivery)</option>
-                <option value="SPOT">SPOT (Crypto)</option>
-              </select>
-            </label>
-            <label>SYMBOL / CONTRACT
-              <input type="text" id="exec-symbol" placeholder="e.g. RELIANCE / NIFTY26DECFUT / B-BTC_USDT" />
-            </label>
-            <label>QTY / LOTS
-              <input type="number" id="exec-qty" value="1" min="0.0001" step="any" />
-            </label>
-            <label>ORDER TYPE
-              <select id="exec-order-type">
-                <option value="MARKET">MARKET</option>
-                <option value="LIMIT">LIMIT</option>
-              </select>
-            </label>
-            <div class="exec-cta-col">
-              <label class="arm-check"><input type="checkbox" id="exec-arm-live" /> ARM LIVE BROKER ORDER</label>
-              <div class="exec-btns-row">
-                <button class="action-btn" id="load-nfo-btn" title="Lookup active Zerodha NFO contracts">NFO CONTRACTS</button>
-                <button class="cmd-btn" id="execute-order-btn">EXECUTE QUANT TRADE</button>
-              </div>
-            </div>
-          </div>
-          <div class="nfo-strip hidden" id="nfo-strip"></div>
-
-          <!-- Live Mark-to-Market Paper Trading Portfolio -->
-          <div class="paper-portfolio-box" id="paper-portfolio-box">
-            <div class="paper-stats-bar">
-              <div class="paper-stat"><span>PAPER EQUITY</span><strong id="pp-equity">100,000.00</strong></div>
-              <div class="paper-stat"><span>UNREALIZED P&amp;L</span><strong id="pp-unrl">+0.00</strong></div>
-              <div class="paper-stat"><span>REALIZED P&amp;L</span><strong id="pp-real">+0.00</strong></div>
-              <div class="paper-stat"><span>PAPER WIN %</span><strong class="cyan" id="pp-win">N/A (0)</strong></div>
-              <div class="paper-stat-actions">
-                <button class="action-btn" id="refresh-paper-btn">↻ LIVE MTM</button>
-                <button class="action-btn" id="reset-paper-btn">RESET ₹/$100K</button>
-              </div>
-            </div>
-            <div class="exec-log-wrap">
-              <table class="scanner-table signals-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Symbol</th>
-                    <th>Side</th>
-                    <th>Qty</th>
-                    <th>Entry</th>
-                    <th>Live Price</th>
-                    <th>SL / TP</th>
-                    <th>Live P&amp;L</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="paper-open-tbody">
-                  <tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE SUGGESTION</strong> above to test live!</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="exec-log-wrap">
-            <table class="scanner-table signals-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Broker</th>
-                  <th>Strategy</th>
-                  <th>Symbol</th>
-                  <th>Side</th>
-                  <th>Qty</th>
-                  <th>Entry / SL / TP</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="exec-log-tbody">
-                <tr><td colspan="8" class="scanner-empty">No trades executed yet. Start with PAPER SIM or arm CoinDCX / Zerodha.</td></tr>
-              </tbody>
-            </table>
+          <div class="tp-pnl-strip" id="tp-pnl-strip">
+            <span>Calculated Qty &amp; P&amp;L will appear once analysis loads.</span>
           </div>
         </section>
 
@@ -546,73 +544,228 @@
             <div class="news-feed" id="news-feed"></div>
           </div>
         </section>
-
-        <!-- Live Multi-Sector News Desk (Geopolitics, Business, Economic, Global, Indian, Crypto) -->
-        <section class="panel-box live-news-desk">
-          <div class="panel-head chart-head-wrap">
-            <div>
-              <span class="panel-title">LIVE MULTI-SECTOR NEWS DESK (AUTO-UPDATING)</span>
-              <span class="panel-meta" id="sector-news-timer">LIVE FEED · SYNCING...</span>
-            </div>
-            <div class="overlay-toggles" id="news-sector-tabs">
-              <button class="seg-btn active" data-news-sector="ALL">ALL SECTORS</button>
-              <button class="seg-btn" data-news-sector="GEOPOLITICS">GEOPOLITICS</button>
-              <button class="seg-btn" data-news-sector="BUSINESS">BUSINESS</button>
-              <button class="seg-btn" data-news-sector="ECONOMIC">ECONOMIC</button>
-              <button class="seg-btn" data-news-sector="GLOBAL">GLOBAL</button>
-              <button class="seg-btn" data-news-sector="INDIAN">INDIAN</button>
-              <button class="seg-btn" data-news-sector="CRYPTO">CRYPTO</button>
-            </div>
-          </div>
-          <div class="sector-pulse-strip" id="sector-pulse-strip"></div>
-          <div class="sector-news-grid" id="sector-news-grid"></div>
-        </section>
-
-        <!-- Interactive Global Earth Market Map & Country Photo News -->
-        <section class="panel-box earth-panel" id="earth-panel">
-          <div class="panel-head chart-head-wrap">
-            <div>
-              <span class="panel-title">GLOBAL EARTH MARKET RADAR · BOOMING COUNTRIES &amp; LIVE PHOTO NEWS</span>
-              <span class="panel-meta" id="earth-meta">Drag or spin Earth and click any country pin to see booming markets &amp; photo news</span>
-            </div>
-            <div class="overlay-toggles">
-              <button class="action-btn" id="earth-spin-btn">⟳ AUTO-SPIN: ON</button>
-              <button class="action-btn" id="earth-refresh-btn">↻ REFRESH GLOBE</button>
-            </div>
-          </div>
-
-          <div class="earth-layout">
-            <div class="earth-globe-col">
-              <div class="earth-canvas-wrap">
-                <canvas id="earth-canvas"></canvas>
-              </div>
-              <div class="earth-country-pills" id="earth-country-pills"></div>
-            </div>
-
-            <div class="earth-details-col">
-              <div class="boom-leaderboard">
-                <div class="kpi-label">WHICH MARKET IS BOOMING RIGHT NOW</div>
-                <div class="boom-cards" id="boom-cards"></div>
-              </div>
-
-              <div class="country-brief" id="country-brief">
-                <div class="country-brief-head">
-                  <div>
-                    <span class="market-badge" id="earth-country-badge">IN</span>
-                    <strong id="earth-country-name">India (NIFTY 50)</strong>
-                    <span class="panel-meta" id="earth-country-price">--</span>
-                  </div>
-                  <button class="cmd-btn" id="earth-load-index-btn">LOAD COUNTRY CHART</button>
-                </div>
-              </div>
-
-              <div class="kpi-label" style="padding: 6px 12px 0;">COUNTRY PHOTO NEWS (TAP ANY PHOTO TO READ WHAT HAPPENED)</div>
-              <div class="photo-news-grid" id="photo-news-grid"></div>
-            </div>
-          </div>
-        </section>
       </main>
     </div>
+
+    <!-- VIEW 4: NEWS & GLOBAL EARTH RADAR -->
+    <section class="section-view hidden" id="news-view">
+      <!-- Live Multi-Sector News Desk (Geopolitics, Business, Economic, Global, Indian, Crypto) -->
+      <div class="panel-box live-news-desk">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="panel-title">LIVE MULTI-SECTOR NEWS DESK (AUTO-UPDATING)</span>
+            <span class="panel-meta" id="sector-news-timer">LIVE FEED · SYNCING...</span>
+          </div>
+          <div class="overlay-toggles" id="news-sector-tabs">
+            <button class="seg-btn active" data-news-sector="ALL">ALL SECTORS</button>
+            <button class="seg-btn" data-news-sector="GEOPOLITICS">GEOPOLITICS</button>
+            <button class="seg-btn" data-news-sector="BUSINESS">BUSINESS</button>
+            <button class="seg-btn" data-news-sector="ECONOMIC">ECONOMIC</button>
+            <button class="seg-btn" data-news-sector="GLOBAL">GLOBAL</button>
+            <button class="seg-btn" data-news-sector="INDIAN">INDIAN</button>
+            <button class="seg-btn" data-news-sector="CRYPTO">CRYPTO</button>
+          </div>
+        </div>
+        <div class="sector-pulse-strip" id="sector-pulse-strip"></div>
+        <div class="sector-news-grid" id="sector-news-grid"></div>
+      </div>
+
+      <!-- Interactive Global Earth Market Map & Country Photo News -->
+      <div class="panel-box earth-panel" id="earth-panel">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="panel-title">GLOBAL EARTH MARKET RADAR · BOOMING COUNTRIES &amp; LIVE PHOTO NEWS</span>
+            <span class="panel-meta" id="earth-meta">Drag or spin Earth and click any country pin to see booming markets &amp; photo news</span>
+          </div>
+          <div class="overlay-toggles">
+            <button class="action-btn" id="earth-spin-btn">⟳ AUTO-SPIN: ON</button>
+            <button class="action-btn" id="earth-refresh-btn">↻ REFRESH GLOBE</button>
+          </div>
+        </div>
+
+        <div class="earth-layout">
+          <div class="earth-globe-col">
+            <div class="earth-canvas-wrap">
+              <canvas id="earth-canvas"></canvas>
+            </div>
+            <div class="earth-country-pills" id="earth-country-pills"></div>
+          </div>
+
+          <div class="earth-details-col">
+            <div class="boom-leaderboard">
+              <div class="kpi-label">WHICH MARKET IS BOOMING RIGHT NOW</div>
+              <div class="boom-cards" id="boom-cards"></div>
+            </div>
+
+            <div class="country-brief" id="country-brief">
+              <div class="country-brief-head">
+                <div>
+                  <span class="market-badge" id="earth-country-badge">IN</span>
+                  <strong id="earth-country-name">India (NIFTY 50)</strong>
+                  <span class="panel-meta" id="earth-country-price">--</span>
+                </div>
+                <button class="cmd-btn" id="earth-load-index-btn">LOAD COUNTRY CHART</button>
+              </div>
+            </div>
+
+            <div class="kpi-label" style="padding: 6px 12px 0;">COUNTRY PHOTO NEWS (TAP ANY PHOTO TO READ WHAT HAPPENED)</div>
+            <div class="photo-news-grid" id="photo-news-grid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: PAPER PORTFOLIO & LIVE BROKER EXECUTION DESK -->
+    <section class="section-view hidden" id="broker-view">
+      <div class="panel-box broker-panel" id="broker-panel">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="panel-title">QUANT TRADE EXECUTION · COINDCX (CRYPTO) &amp; ZERODHA KITE (NIFTY INTRADAY / F&amp;O)</span>
+            <span class="panel-meta" id="broker-status-line">Paper Sim Ready · CoinDCX &amp; Zerodha API Connectors</span>
+          </div>
+          <div class="overlay-toggles">
+            <div class="scanner-group" id="broker-select-group">
+              <button class="seg-btn active" data-broker="PAPER">PAPER SIM</button>
+              <button class="seg-btn" data-broker="COINDCX">COINDCX (CRYPTO)</button>
+              <button class="seg-btn" data-broker="ZERODHA">ZERODHA (NIFTY / F&amp;O)</button>
+            </div>
+            <button class="action-btn hidden" id="auth-lock-btn">🔒 UNLOCK</button>
+            <button class="action-btn" id="toggle-creds-btn">⚙ COINDCX / API KEYS</button>
+          </div>
+        </div>
+
+        <!-- Optional Session Broker Credentials Drawer -->
+        <div class="creds-drawer hidden" id="creds-drawer">
+          <div class="creds-grid">
+            <div class="creds-col">
+              <div class="kpi-label">1. COINDCX API (CRYPTO SPOT — DISABLE WITHDRAWALS ON YOUR KEY)</div>
+              <input type="text" id="cdx-key-input" placeholder="CoinDCX API Key" autocomplete="off" />
+              <input type="password" id="cdx-secret-input" placeholder="CoinDCX API Secret" autocomplete="off" />
+              <div class="creds-actions">
+                <button class="cmd-btn" id="save-creds-btn">SAVE SESSION KEYS</button>
+                <button class="action-btn" id="test-cdx-btn">CHECK COINDCX BALANCE</button>
+              </div>
+              <div class="panel-meta" id="cdx-balance-line">Enter CoinDCX API Key + Secret (Read + Trade only, Withdrawals OFF).</div>
+            </div>
+            <div class="creds-col">
+              <details>
+                <summary class="kpi-label" style="cursor:pointer;">2. ZERODHA KITE CONNECT V3 (OPTIONAL — NSE / NFO)</summary>
+                <div class="creds-col" style="margin-top:8px;">
+                  <input type="text" id="kite-key-input" placeholder="Zerodha API Key" autocomplete="off" />
+                  <input type="password" id="kite-secret-input" placeholder="Zerodha API Secret" autocomplete="off" />
+                  <input type="text" id="kite-req-token-input" placeholder="Paste request_token after Kite login" autocomplete="off" />
+                  <input type="password" id="kite-access-token-input" placeholder="Or paste daily Access Token directly" autocomplete="off" />
+                  <a class="action-btn hidden" id="kite-login-link" href="#" target="_blank" rel="noopener noreferrer">OPEN ZERODHA LOGIN ↗</a>
+                </div>
+              </details>
+            </div>
+          </div>
+          <div class="creds-actions">
+            <span class="panel-meta" id="creds-feedback">Keys stay in server RAM only for this session. Protected by APP_PASSWORD on cloud deploys.</span>
+          </div>
+        </div>
+
+        <!-- Order Ticket Form -->
+        <div class="exec-ticket-grid">
+          <label>SIDE
+            <select id="exec-side">
+              <option value="BUY">BUY (LONG)</option>
+              <option value="SELL">SELL (SHORT / EXIT)</option>
+            </select>
+          </label>
+          <label>EXCHANGE / SEGMENT
+            <select id="exec-exchange">
+              <option value="NSE">NSE (Equity Intraday)</option>
+              <option value="NFO">NFO (Nifty / BankNifty F&amp;O)</option>
+              <option value="BSE">BSE</option>
+              <option value="COINDCX">COINDCX (Crypto)</option>
+            </select>
+          </label>
+          <label>PRODUCT
+            <select id="exec-product">
+              <option value="MIS">MIS (Intraday)</option>
+              <option value="NRML">NRML (F&amp;O Carry)</option>
+              <option value="CNC">CNC (Delivery)</option>
+              <option value="SPOT">SPOT (Crypto)</option>
+            </select>
+          </label>
+          <label>SYMBOL / CONTRACT
+            <input type="text" id="exec-symbol" placeholder="e.g. RELIANCE / NIFTY26DECFUT / B-BTC_USDT" />
+          </label>
+          <label>QTY / LOTS
+            <input type="number" id="exec-qty" value="1" min="0.0001" step="any" />
+          </label>
+          <label>ORDER TYPE
+            <select id="exec-order-type">
+              <option value="MARKET">MARKET</option>
+              <option value="LIMIT">LIMIT</option>
+            </select>
+          </label>
+          <div class="exec-cta-col">
+            <label class="arm-check"><input type="checkbox" id="exec-arm-live" /> ARM LIVE BROKER ORDER</label>
+            <div class="exec-btns-row">
+              <button class="action-btn" id="load-nfo-btn" title="Lookup active Zerodha NFO contracts">NFO CONTRACTS</button>
+              <button class="cmd-btn" id="execute-order-btn">EXECUTE QUANT TRADE</button>
+            </div>
+          </div>
+        </div>
+        <div class="nfo-strip hidden" id="nfo-strip"></div>
+
+        <!-- Live Mark-to-Market Paper Trading Portfolio -->
+        <div class="paper-portfolio-box" id="paper-portfolio-box">
+          <div class="paper-stats-bar">
+            <div class="paper-stat"><span>PAPER EQUITY</span><strong id="pp-equity">100,000.00</strong></div>
+            <div class="paper-stat"><span>UNREALIZED P&amp;L</span><strong id="pp-unrl">+0.00</strong></div>
+            <div class="paper-stat"><span>REALIZED P&amp;L</span><strong id="pp-real">+0.00</strong></div>
+            <div class="paper-stat"><span>PAPER WIN %</span><strong class="cyan" id="pp-win">N/A (0)</strong></div>
+            <div class="paper-stat-actions">
+              <button class="action-btn" id="refresh-paper-btn">↻ LIVE MTM</button>
+              <button class="action-btn" id="reset-paper-btn">RESET ₹/$100K</button>
+            </div>
+          </div>
+          <div class="exec-log-wrap">
+            <table class="scanner-table signals-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Qty</th>
+                  <th>Entry</th>
+                  <th>Live Price</th>
+                  <th>SL / TP</th>
+                  <th>Live P&amp;L</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="paper-open-tbody">
+                <tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE</strong> on any Trade Signal card!</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="exec-log-wrap">
+          <table class="scanner-table signals-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Broker</th>
+                <th>Strategy</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>Qty</th>
+                <th>Entry / SL / TP</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="exec-log-tbody">
+              <tr><td colspan="8" class="scanner-empty">No trades executed yet. Start with PAPER SIM or arm CoinDCX / Zerodha.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 
   <!-- Photo News Reader Modal -->

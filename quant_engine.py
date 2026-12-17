@@ -163,6 +163,10 @@ TERMINAL_MARKETS: dict[str, list[dict[str, str]]] = {
         {"ticker": "SLV", "name": "iShares Silver Trust ETF", "sector": "Silver ETF"},
         {"ticker": "GOLDBEES.NS", "name": "Nippon Gold BeES (India)", "sector": "India Gold ETF"},
         {"ticker": "SILVERBEES.NS", "name": "Nippon Silver BeES (India)", "sector": "India Silver ETF"},
+        {"ticker": "CL=F", "name": "WTI Crude Oil Futures", "sector": "Energy Commodity"},
+        {"ticker": "BZ=F", "name": "Brent Crude Oil Futures", "sector": "Energy Commodity"},
+        {"ticker": "NG=F", "name": "Natural Gas Futures", "sector": "Energy Commodity"},
+        {"ticker": "HG=F", "name": "Copper Futures (COMEX)", "sector": "Industrial Metal"},
     ],
     "NIFTY50": [
         {"ticker": "RELIANCE.NS", "name": "Reliance Industries", "sector": "Energy & Telecom"},
@@ -305,10 +309,13 @@ def _infer_market_and_name(ticker: str, market_hint: str | None = None) -> tuple
             if entry["ticker"].upper() == upper:
                 resolved = "INDIA" if mkt == "NIFTY50" else mkt
                 return resolved, entry["name"]
-    if market_hint and market_hint.upper() in TERMINAL_MARKETS:
+    if market_hint:
         hint = market_hint.upper()
-        return ("INDIA" if hint == "NIFTY50" else hint), upper
-    if upper in {"GC=F", "SI=F", "GLD", "SLV", "GOLDBEES.NS", "SILVERBEES.NS"}:
+        if hint == "COMMODITIES":
+            hint = "METALS"
+        if hint in TERMINAL_MARKETS:
+            return ("INDIA" if hint == "NIFTY50" else hint), upper
+    if upper in {"GC=F", "SI=F", "GLD", "SLV", "GOLDBEES.NS", "SILVERBEES.NS", "CL=F", "BZ=F", "NG=F", "HG=F"}:
         return "METALS", upper
     if upper.endswith("=X") or upper == "DX-Y.NYB":
         return "FOREX", upper
@@ -1314,6 +1321,10 @@ TV_EXACT_MAP: dict[str, str] = {
     "SI=F": "OANDA:XAGUSD",
     "GLD": "AMEX:GLD",
     "SLV": "AMEX:SLV",
+    "CL=F": "TVC:USOIL",
+    "BZ=F": "TVC:UKOIL",
+    "NG=F": "TVC:NATURALGAS",
+    "HG=F": "COMEX:HG1!",
     "USDINR=X": "FX_IDC:USDINR",
     "EURINR=X": "FX_IDC:EURINR",
     "EURUSD=X": "FX:EURUSD",

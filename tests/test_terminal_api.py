@@ -88,6 +88,26 @@ def test_fastapi_endpoints() -> None:
         assert row["direction"] in {"UP", "DOWN"}
         assert row["trade_decision"] in {"TAKE BUY", "TAKE SELL SHORT", "NO TRADE (WAIT)"}
         assert 0.0 <= row["oos_win_pct"] <= 100.0
+        assert isinstance(row["strategy_successful"], bool)
+        assert row["take_profit_2"] > 0
+        assert len(row["reasons"]) == 6
+
+    comm = client.get("/api/scan?market=COMMODITIES&demo=true")
+    assert comm.status_code == 200
+    comm_payload = comm.json()
+    assert "trade_ready_count" in comm_payload
+    assert any(r["ticker"] == "CL=F" for r in comm_payload["items"])
+    assert any(r["ticker"] == "GC=F" for r in comm_payload["items"])
+    for row in comm_payload["items"]:
+        assert row["profit_factor"] >= 0.0
+        assert row["stop_distance_pct"] > 0.0
+        assert row["target_1_pct"] > 0.0
+        assert row["target_2_pct"] > row["target_1_pct"]
+
+    act = client.get("/api/scan?market=COMMODITIES&only_actionable=true&demo=true")
+    assert act.status_code == 200
+    for row in act.json()["items"]:
+        assert not row["trade_decision"].startswith("NO TRADE")
 
 
 def test_intraday_intervals_trade_plan_and_markets() -> None:

@@ -290,8 +290,11 @@ def _resolve_scan_targets(market: str, tickers: str | None, full: bool = False) 
         return targets
 
     mkt_upper = market.strip().upper()
+    if mkt_upper == "COMMODITIES":
+        mkt_upper = "METALS"
+
     if mkt_upper == "ALL":
-        groups = ["INDIA", "GLOBAL", "CRYPTO", "FOREX", "METALS"]
+        groups = ["INDIA", "GLOBAL", "CRYPTO", "METALS", "FOREX"]
         targets = []
         limit = None if full else 5
         for grp in groups:
@@ -306,7 +309,7 @@ def _resolve_scan_targets(market: str, tickers: str | None, full: bool = False) 
     if mkt_upper in TERMINAL_MARKETS:
         return [(item["ticker"], mkt_upper, item.get("sector", "")) for item in TERMINAL_MARKETS[mkt_upper]]
 
-    raise ValueError(f"Unknown market '{market}'. Use ALL, INDIA, NIFTY50, GLOBAL, CRYPTO, FOREX, or METALS.")
+    raise ValueError(f"Unknown market '{market}'. Use ALL, INDIA, NIFTY50, GLOBAL, CRYPTO, FOREX, METALS, or COMMODITIES.")
 
 
 @app.get("/api/scan")
@@ -319,6 +322,8 @@ def scan_markets(
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
     strategy: str = Query(default="CRYPTO_TREND_PRO"),
     full: bool = Query(default=False),
+    only_actionable: bool = Query(default=False),
+    only_profitable_strategy: bool = Query(default=False),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
@@ -349,31 +354,63 @@ def scan_markets(
             bt = data["backtest_5y"]
             news = data["news"]
             tp = data["trade_plan"]
+
+            strat_trades = int(bt.get("strategy_trades", 0) or 0)
+            strat_pf = float(bt.get("profit_factor", 0.0) or 0.0)
+            ls_ret = float(bt.get("strategy_cum_ret_pct", 0.0) or 0.0)
+            lf_ret = float(bt.get("long_flat_cum_ret_pct", 0.0) or 0.0)
+            oos_win = float(bt.get("win_pct", 0.0) or 0.0)
+            strategy_successful = bool(
+                (strat_trades >= 3 and strat_pf >= 1.02 and (ls_ret > 0.0 or lf_ret > 0.0))
+                or (strat_trades < 3 and strat_pf >= 1.0 and oos_win >= 50.0)
+            )
+
             return (
                 {
                     "ticker": data["ticker"],
                     "name": data["name"],
                     "market": data["market"],
                     "sector": sector,
+                    "strategy": tp["strategy"],
                     "as_of_date": data["as_of_date"],
                     "last_close": data["last_close"],
                     "daily_change_pct": data["daily_change_pct"],
                     "direction": pred["direction"],
+                    "side": tp["side"],
                     "predicted_win_pct": pred["predicted_win_pct"],
                     "expected_move_pct": pred["expected_move_pct"],
                     "target_price": pred["target_price"],
                     "oos_win_pct": bt["win_pct"],
                     "high_conf_win_pct": bt["high_conf_win_pct"],
                     "net_oos_ret_pct": bt["strategy_cum_ret_pct"],
+                    "long_flat_ret_pct": bt["long_flat_cum_ret_pct"],
                     "oos_trades": bt["oos_trades"],
+                    "strategy_win_pct": bt.get("strategy_win_pct"),
+                    "strategy_trades": strat_trades,
+                    "profit_factor": strat_pf,
+                    "payoff_ratio": bt.get("payoff_ratio", 0.0),
+                    "sharpe_ratio": bt["sharpe_ratio"],
+                    "max_drawdown_pct": bt["max_drawdown_pct"],
+                    "active_signal": bt.get("active_signal", "FLAT"),
+                    "strategy_successful": strategy_successful,
                     "news_condition": news["condition"],
                     "combined_stance": data["combined_stance"],
                     "trade_decision": tp["decision"],
                     "trade_score": tp["score"],
+                    "passed_checks": tp["passed_checks"],
+                    "total_checks": tp["total_checks"],
+                    "headline": tp["headline"],
+                    "trailing_rule": tp["trailing_rule"],
+                    "reasons": tp["reasons"],
                     "entry_price": tp["entry_price"],
                     "stop_loss": tp["stop_loss"],
                     "take_profit_1": tp["take_profit_1"],
+                    "take_profit_2": tp["take_profit_2"],
+                    "stop_distance_pct": tp["stop_distance_pct"],
+                    "target_1_pct": tp["target_1_pct"],
+                    "target_2_pct": tp["target_2_pct"],
                     "risk_reward_1": tp["risk_reward_1"],
+                    "risk_reward_2": tp["risk_reward_2"],
                 },
                 None,
             )
@@ -382,28 +419,47 @@ def scan_markets(
 
     items: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         for row, err in pool.map(_scan_one, targets):
             if row is not None:
                 items.append(row)
             elif err is not None:
                 errors.append(err)
 
-    # Sort actionable trades (TAKE BUY / TAKE SELL SHORT) first, then by confidence & OOS win %
+    total_scanned = len(items)
+    actionable_count = sum(1 for r in items if not r["trade_decision"].startswith("NO TRADE"))
+    strategy_working_count = sum(1 for r in items if r["strategy_successful"])
+    trade_ready_count = sum(
+        1 for r in items if (not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]
+    )
+
+    if only_actionable:
+        items = [r for r in items if not r["trade_decision"].startswith("NO TRADE")]
+    if only_profitable_strategy:
+        items = [r for r in items if r["strategy_successful"]]
+
+    # Sort trade-ready (actionable + strategy working) first, then actionable, strategy working, PF, confidence
     items.sort(
         key=lambda r: (
+            1 if ((not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]) else 0,
             0 if r["trade_decision"].startswith("NO TRADE") else 1,
+            1 if r["strategy_successful"] else 0,
+            r["profit_factor"],
             r["predicted_win_pct"],
-            r["oos_win_pct"],
         ),
         reverse=True,
     )
     return {
         "market": market.strip().upper(),
+        "strategy": strategy.strip().upper(),
         "horizon_days": horizon,
         "interval": norm_interval,
         "demo": demo,
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "total_scanned": total_scanned,
+        "actionable_count": actionable_count,
+        "strategy_working_count": strategy_working_count,
+        "trade_ready_count": trade_ready_count,
         "count": len(items),
         "items": items,
         "errors": errors,

@@ -1,9 +1,17 @@
 const state = {
   markets: {},
+  activeSection: "HOME",
   activeMarketTab: "ALL",
   watchlistFilter: "",
   selectedTicker: "^NSEI",
   selectedMarket: "INDIA",
+  lastTickerByMarket: {
+    INDIA: "^NSEI",
+    CRYPTO: "BTC-USD",
+    GLOBAL: "NVDA",
+    COMMODITIES: "GC=F",
+    FOREX: "USDINR=X",
+  },
   interval: "1d",
   horizon: 1,
   period: "5y",
@@ -21,9 +29,12 @@ const state = {
   earthSpin: true,
   earthPins: [],
   chartBars: 220,
-  capital: 100000,
+  capital: 10000,
   riskPct: 1.0,
   slippageBps: 4,
+  calcMode: "AMOUNT",
+  calcAmount: 10000,
+  calcRiskPct: 1.0,
   overlays: { ema: true, sma: true, bb: false, vwap: false, signals: true, forecast: true },
   liveAuto: false,
   liveTimer: null,
@@ -31,10 +42,9 @@ const state = {
   newsCountdown: 10,
   sectorNews: null,
   data: null,
-  scannerOpen: false,
-  scanMarket: "ALL",
-  scanDir: "ALL",
-  scanSort: "action",
+  screenerMarket: "ALL",
+  screenerFilter: "TRADE_READY",
+  screenerSort: "ready",
   scanResults: null,
 };
 
@@ -71,6 +81,161 @@ function formatSignedPct(v, decimals = 2) {
   if (v === null || v === undefined || Number.isNaN(v)) return "N/A";
   const n = Number(v);
   return `${n >= 0 ? "+" : ""}${n.toFixed(decimals)}%`;
+}
+
+function marketToSection(mkt) {
+  const up = (mkt || "").toUpperCase();
+  if (up === "METALS" || up === "COMMODITIES") return "COMMODITIES";
+  if (up === "NIFTY50") return "INDIA";
+  if (["INDIA", "CRYPTO", "GLOBAL", "FOREX"].includes(up)) return up;
+  return "GLOBAL";
+}
+
+function sectionToApiMarket(sec) {
+  const up = (sec || "").toUpperCase();
+  return up === "COMMODITIES" ? "METALS" : up;
+}
+
+function computePositionMetrics(entry, sl, tp1, tp2, market, ticker, mode, amount, riskPct) {
+  const safeEntry = Number(entry) > 0 ? Number(entry) : 0;
+  const safeAmount = Number(amount) > 0 ? Number(amount) : 10000;
+  const safeRiskPct = Number(riskPct) > 0 ? Number(riskPct) : 1.0;
+  const slDist = Math.abs(safeEntry - Number(sl || 0));
+  const tp1Dist = Math.abs(Number(tp1 || 0) - safeEntry);
+  const tp2Dist = Math.abs(Number(tp2 || 0) - safeEntry);
+
+  let rawQty = 0;
+  let wasCapped = false;
+  if (safeEntry > 0) {
+    if (mode === "RISK") {
+      const maxRisk = safeAmount * (safeRiskPct / 100);
+      rawQty = slDist > 0 ? maxRisk / slDist : safeAmount / safeEntry;
+      const maxAffordable = safeAmount / safeEntry;
+      if (rawQty > maxAffordable) {
+        rawQty = maxAffordable;
+        wasCapped = true;
+      }
+    } else {
+      rawQty = safeAmount / safeEntry;
+    }
+  }
+
+  const isIndiaEquity = market === "INDIA" && !String(ticker || "").startsWith("^");
+  let qty = rawQty;
+  if (isIndiaEquity && rawQty >= 1) {
+    qty = Math.floor(rawQty);
+  } else if (rawQty >= 100) {
+    qty = Math.round(rawQty * 100) / 100;
+  } else if (rawQty >= 1) {
+    qty = Math.round(rawQty * 1000) / 1000;
+  } else if (rawQty >= 0.01) {
+    qty = Math.round(rawQty * 10000) / 10000;
+  } else {
+    qty = Math.round(rawQty * 1000000) / 1000000;
+  }
+
+  const capitalUsed = qty * safeEntry;
+  const slLossAmt = qty * slDist;
+  const slLossPct = safeEntry > 0 ? (slDist / safeEntry) * 100 : 0;
+  const slCapPct = safeAmount > 0 ? (slLossAmt / safeAmount) * 100 : 0;
+  const tp1ProfitAmt = qty * tp1Dist;
+  const tp1ProfitPct = safeEntry > 0 ? (tp1Dist / safeEntry) * 100 : 0;
+  const tp1CapPct = safeAmount > 0 ? (tp1ProfitAmt / safeAmount) * 100 : 0;
+  const tp2ProfitAmt = qty * tp2Dist;
+  const tp2ProfitPct = safeEntry > 0 ? (tp2Dist / safeEntry) * 100 : 0;
+  const tp2CapPct = safeAmount > 0 ? (tp2ProfitAmt / safeAmount) * 100 : 0;
+
+  return {
+    qty,
+    wasCapped,
+    capitalUsed,
+    slLossAmt,
+    slLossPct,
+    slCapPct,
+    tp1ProfitAmt,
+    tp1ProfitPct,
+    tp1CapPct,
+    tp2ProfitAmt,
+    tp2ProfitPct,
+    tp2CapPct,
+  };
+}
+
+function updateCalcFormulaHint() {
+  const hint = el("calc-formula-hint");
+  if (hint) {
+    if (state.calcMode === "RISK") {
+      hint.textContent = `Qty sized so Stop Loss = ${state.calcRiskPct.toFixed(2)}% of ${formatNum(state.calcAmount, 0)} (capped at full capital)`;
+    } else {
+      hint.textContent = `Qty = ${formatNum(state.calcAmount, 0)} ÷ Entry Price · Exact SL Loss & TP1/TP2 Profit shown below`;
+    }
+  }
+  const homeCap = el("home-stat-capital");
+  if (homeCap) {
+    homeCap.textContent = `${formatNum(state.calcAmount, 0)} (${state.calcMode === "RISK" ? `RISK ${state.calcRiskPct}%` : "AMOUNT"})`;
+  }
+}
+
+const MARKET_SECTION_META = {
+  INDIA: { title: "🇮🇳 INDIA & NIFTY 50 TRADING DESK", sub: "NIFTY 50, BankNifty, Suzlon, Reliance & Top NSE Stocks · Zerodha MIS / NFO ready" },
+  CRYPTO: { title: "₿ CRYPTO TRADING DESK (24/7)", sub: "BTC, ETH, SOL, BNB, XRP, Worldcoin & Top Coins · CoinDCX Spot Long/Cash + Chandelier ATR" },
+  GLOBAL: { title: "🌎 GLOBAL EQUITIES & INDICES DESK", sub: "S&P 500, NASDAQ, NVIDIA, Apple, Microsoft, TSMC & Top 50 Global Blue Chips" },
+  COMMODITIES: { title: "🪙 COMMODITIES DESK (METALS & ENERGY)", sub: "Gold, Silver, WTI & Brent Crude Oil, Natural Gas, Copper & Indian Metal ETFs" },
+  FOREX: { title: "💱 GLOBAL FOREX & DXY DESK", sub: "USD/INR, EUR/USD, GBP/USD, USD/JPY, AUD/USD & US Dollar Index" },
+};
+
+function switchSection(section, opts = {}) {
+  const clean = (section || "HOME").toUpperCase();
+  state.activeSection = clean;
+
+  document.querySelectorAll("#site-nav [data-section]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.section === clean);
+  });
+
+  const isMarket = ["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(clean);
+  el("home-view").classList.toggle("hidden", clean !== "HOME");
+  el("signals-view").classList.toggle("hidden", clean !== "HOME" && clean !== "SIGNALS");
+  el("market-workspace").classList.toggle("hidden", !isMarket);
+  el("news-view").classList.toggle("hidden", clean !== "NEWS");
+  el("broker-view").classList.toggle("hidden", clean !== "BROKER");
+
+  if (el("toggle-scanner-btn")) {
+    el("toggle-scanner-btn").classList.toggle("active", clean === "SIGNALS");
+  }
+
+  if (isMarket) {
+    const tabKey = sectionToApiMarket(clean);
+    state.activeMarketTab = tabKey;
+    document.querySelectorAll("#market-tabs .tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.market === tabKey);
+    });
+    renderWatchlist();
+
+    const meta = MARKET_SECTION_META[clean] || MARKET_SECTION_META.INDIA;
+    el("market-section-title").textContent = meta.title;
+    el("market-section-subtitle").textContent = meta.sub;
+
+    const targetTicker = state.lastTickerByMarket[clean] || "^NSEI";
+    const apiMkt = sectionToApiMarket(clean);
+    const needLoad = !opts.skipLoad && (!state.data || marketToSection(state.data.market) !== clean);
+    if (needLoad) {
+      selectInstrument(targetTicker, apiMkt);
+    } else {
+      requestAnimationFrame(() => {
+        renderActiveChartView();
+        drawEquityChart();
+      });
+    }
+  } else if (clean === "NEWS") {
+    requestAnimationFrame(() => drawEarthGlobe());
+  } else if (clean === "BROKER") {
+    loadPaperPortfolio(false);
+    loadExecutions();
+  }
+
+  if ((clean === "HOME" || clean === "SIGNALS") && !state.scanResults) {
+    runTradeScreener(false, false);
+  }
 }
 
 function currencyPrefix(market, ticker) {
@@ -166,7 +331,7 @@ async function loadTickerStrip() {
         <span class="tape-px">${formatNum(it.price, it.price < 10 ? 4 : 2)}</span>
         <span class="${cls}">${formatSignedPct(it.change_pct)}</span>
       `;
-      chip.addEventListener("click", () => selectInstrument(it.ticker, it.market));
+      chip.addEventListener("click", () => selectInstrument(it.ticker, it.market, false, true));
       wrap.appendChild(chip);
     });
   } catch {
@@ -174,7 +339,7 @@ async function loadTickerStrip() {
   }
 }
 
-async function selectInstrument(ticker, market = null, refresh = false) {
+async function selectInstrument(ticker, market = null, refresh = false, openMarketSection = false) {
   state.selectedTicker = ticker.trim().toUpperCase();
   if (market) state.selectedMarket = market;
   renderWatchlist();
@@ -202,7 +367,12 @@ async function selectInstrument(ticker, market = null, refresh = false) {
 
     state.data = payload;
     state.selectedMarket = payload.market;
+    const secKey = marketToSection(payload.market);
+    state.lastTickerByMarket[secKey] = payload.ticker;
     setBanner("");
+    if (openMarketSection) {
+      switchSection(secKey, { skipLoad: true });
+    }
     renderAnalysis(payload);
   } catch (err) {
     setBanner(`Error analyzing ${state.selectedTicker} (${state.interval}): ${err.message}`, true);
@@ -234,7 +404,7 @@ function renderAnalysis(d) {
   }`;
 
   // Trade Decision & Risk Management Plan
-  renderTradePlan(d.trade_plan, pxPrefix, priceDecimals, d.slippage_bps);
+  renderTradePlan(d.trade_plan, pxPrefix, priceDecimals, d.slippage_bps, d.market, d.ticker);
   renderSignalTable(d.trade_signals || [], pxPrefix, priceDecimals);
 
   // Prediction KPIs
@@ -352,7 +522,7 @@ function syncExecTicketFromAnalysis(d) {
   }
 }
 
-function renderTradePlan(tp, pxPrefix, decimals, slippageBps) {
+function renderTradePlan(tp, pxPrefix, decimals, slippageBps, market = state.selectedMarket, ticker = state.selectedTicker) {
   const badge = el("trade-decision-badge");
   badge.textContent = tp.decision;
   badge.className = `decision-badge ${
@@ -365,13 +535,39 @@ function renderTradePlan(tp, pxPrefix, decimals, slippageBps) {
 
   const isBuy = tp.side === "BUY";
   const sign = isBuy ? "+" : "-";
+  if (el("lvl-tp1-label")) el("lvl-tp1-label").textContent = `TARGET 1 (${tp.risk_reward_1}R)`;
+  if (el("lvl-tp2-label")) el("lvl-tp2-label").textContent = `TARGET 2 (${tp.risk_reward_2}R)`;
   el("lvl-entry").textContent = `${pxPrefix}${formatNum(tp.entry_price, decimals)}`;
   el("lvl-sl").textContent = `${pxPrefix}${formatNum(tp.stop_loss, decimals)} (-${tp.stop_distance_pct}%)`;
   el("lvl-tp1").textContent = `${pxPrefix}${formatNum(tp.take_profit_1, decimals)} (${sign}${tp.target_1_pct}%)`;
   el("lvl-tp2").textContent = `${pxPrefix}${formatNum(tp.take_profit_2, decimals)} (${sign}${tp.target_2_pct}%)`;
   el("lvl-risk-take").textContent = `${tp.risk_per_trade_pct.toFixed(2)}% (1/4 Kelly ${tp.kelly_pct.toFixed(1)}%)`;
-  el("lvl-size").textContent = `${tp.recommended_units} units (${pxPrefix}${formatNum(tp.risk_amount, 0)} risk)`;
+
+  const pm = computePositionMetrics(
+    tp.entry_price,
+    tp.stop_loss,
+    tp.take_profit_1,
+    tp.take_profit_2,
+    market,
+    ticker,
+    state.calcMode,
+    state.calcAmount || state.capital,
+    state.calcRiskPct || state.riskPct
+  );
+  const qtyDec = pm.qty >= 10 ? 2 : 4;
+  el("lvl-size").textContent = `${formatNum(pm.qty, pm.qty % 1 === 0 ? 0 : qtyDec)} units (${pxPrefix}${formatNum(pm.capitalUsed, 0)} used)`;
   el("slippage-badge").textContent = `SLIPPAGE: ${slippageBps} BPS ROUND-TRIP`;
+
+  const pnlStrip = el("tp-pnl-strip");
+  if (pnlStrip) {
+    pnlStrip.innerHTML = `
+      <span class="pnl-chip">SIZING: <strong>${state.calcMode === "RISK" ? `Risk ${state.calcRiskPct}% of ${pxPrefix}${formatNum(state.calcAmount, 0)}` : `Amount ${pxPrefix}${formatNum(state.calcAmount, 0)}`}</strong></span>
+      <span class="pnl-chip">QTY: <strong class="cyan">${formatNum(pm.qty, pm.qty % 1 === 0 ? 0 : qtyDec)}</strong> (${pxPrefix}${formatNum(pm.capitalUsed, 0)} used)</span>
+      <span class="pnl-chip">SL LOSS: <strong class="down-text">-${pxPrefix}${formatNum(pm.slLossAmt, 2)} (-${pm.slLossPct.toFixed(2)}%)</strong></span>
+      <span class="pnl-chip">TP1 PROFIT: <strong class="up-text">+${pxPrefix}${formatNum(pm.tp1ProfitAmt, 2)} (+${pm.tp1ProfitPct.toFixed(2)}%)</strong></span>
+      <span class="pnl-chip">TP2 PROFIT: <strong class="up-text">+${pxPrefix}${formatNum(pm.tp2ProfitAmt, 2)} (+${pm.tp2ProfitPct.toFixed(2)}%)</strong></span>
+    `;
+  }
 
   const reasonsWrap = el("reasons-list");
   reasonsWrap.innerHTML = (tp.reasons || []).map((r) => {
@@ -873,14 +1069,51 @@ function toggleAutoLive() {
   if (state.liveAuto) {
     state.liveTimer = setInterval(() => {
       loadTickerStrip();
-      selectInstrument(state.selectedTicker, state.selectedMarket, true);
-      if (state.scannerOpen) runMarketScan(true);
+      if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
+        runTradeScreener(true, false);
+      } else if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection)) {
+        selectInstrument(state.selectedTicker, state.selectedMarket, true);
+      }
     }, 30_000);
   }
 }
 
 function initEvents() {
   el("live-auto-btn").addEventListener("click", toggleAutoLive);
+
+  // Top section navigation
+  el("site-nav").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-section]");
+    if (!btn) return;
+    switchSection(btn.dataset.section);
+  });
+
+  document.querySelectorAll("[data-jump-section]").forEach((btn) => {
+    btn.addEventListener("click", () => switchSection(btn.dataset.jumpSection));
+  });
+
+  if (el("home-open-signals-btn")) {
+    el("home-open-signals-btn").addEventListener("click", () => switchSection("SIGNALS"));
+  }
+  if (el("home-open-broker-btn")) {
+    el("home-open-broker-btn").addEventListener("click", () => switchSection("BROKER"));
+  }
+  if (el("market-filter-signals-btn")) {
+    el("market-filter-signals-btn").addEventListener("click", () => {
+      const mkt = state.activeSection;
+      if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(mkt)) {
+        state.screenerMarket = mkt;
+        el("screener-market-group").querySelectorAll("[data-screener-market]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.screenerMarket === mkt);
+        });
+      }
+      switchSection("SIGNALS");
+      runTradeScreener(false, false);
+    });
+  }
+  if (el("market-to-broker-btn")) {
+    el("market-to-broker-btn").addEventListener("click", () => switchSection("BROKER"));
+  }
 
   el("market-tabs").addEventListener("click", (e) => {
     if (!e.target.matches(".tab-btn")) return;
@@ -902,8 +1135,15 @@ function initEvents() {
         b.classList.toggle("active", b.dataset.interval === iv);
       });
       state.interval = iv;
-      selectInstrument(state.selectedTicker, state.selectedMarket);
-      if (state.scannerOpen) runMarketScan(false);
+      if (el("home-stat-timeframe")) {
+        el("home-stat-timeframe").textContent = `${state.interval.toUpperCase()} · ${state.period.toUpperCase()} Lookback`;
+      }
+      if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection) || state.data) {
+        selectInstrument(state.selectedTicker, state.selectedMarket);
+      }
+      if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
+        runTradeScreener(false, false);
+      }
     });
   });
 
@@ -912,8 +1152,12 @@ function initEvents() {
       document.querySelectorAll("[data-horizon]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.horizon = Number(btn.dataset.horizon);
-      selectInstrument(state.selectedTicker, state.selectedMarket);
-      if (state.scannerOpen) runMarketScan(false);
+      if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection) || state.data) {
+        selectInstrument(state.selectedTicker, state.selectedMarket);
+      }
+      if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
+        runTradeScreener(false, false);
+      }
     });
   });
 
@@ -938,25 +1182,123 @@ function initEvents() {
     const cap = Number(el("capital-input").value);
     const rsk = Number(el("risk-pct-input").value);
     const slip = Number(el("slippage-input").value);
-    if (cap > 0) state.capital = cap;
-    if (rsk >= 0.25 && rsk <= 5.0) state.riskPct = rsk;
+    if (cap > 0) {
+      state.capital = cap;
+      state.calcAmount = cap;
+      el("calc-amount-input").value = cap;
+    }
+    if (rsk >= 0.25 && rsk <= 5.0) {
+      state.riskPct = rsk;
+      state.calcRiskPct = rsk;
+      el("calc-risk-input").value = rsk;
+    }
     if (slip >= 0) state.slippageBps = slip;
+    updateCalcFormulaHint();
+    renderTradeScreener();
     selectInstrument(state.selectedTicker, state.selectedMarket);
   });
 
-  el("strategy-select").addEventListener("change", (e) => {
-    state.strategy = e.target.value;
-    selectInstrument(state.selectedTicker, state.selectedMarket);
-  });
+  const syncStrategy = (newStrat) => {
+    state.strategy = newStrat;
+    el("strategy-select").value = newStrat;
+    if (el("screener-strategy-select")) el("screener-strategy-select").value = newStrat;
+    if (el("home-stat-strategy")) el("home-stat-strategy").textContent = newStrat;
+    if (state.data) {
+      selectInstrument(state.selectedTicker, state.selectedMarket);
+    }
+    runTradeScreener(false, false);
+  };
+
+  el("strategy-select").addEventListener("change", (e) => syncStrategy(e.target.value));
+  if (el("screener-strategy-select")) {
+    el("screener-strategy-select").addEventListener("change", (e) => syncStrategy(e.target.value));
+  }
 
   document.querySelectorAll("[data-period]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-period]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.period = btn.dataset.period;
-      selectInstrument(state.selectedTicker, state.selectedMarket);
-      if (state.scannerOpen) runMarketScan(false);
+      if (el("home-stat-timeframe")) {
+        el("home-stat-timeframe").textContent = `${state.interval.toUpperCase()} · ${state.period.toUpperCase()} Lookback`;
+      }
+      if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection) || state.data) {
+        selectInstrument(state.selectedTicker, state.selectedMarket);
+      }
+      if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
+        runTradeScreener(false, false);
+      }
     });
+  });
+
+  // Screener filters & Amount / Risk P&L Calculator controls
+  el("screener-market-group").addEventListener("click", (e) => {
+    if (!e.target.matches("[data-screener-market]")) return;
+    el("screener-market-group").querySelectorAll("[data-screener-market]").forEach((b) => b.classList.remove("active"));
+    e.target.classList.add("active");
+    state.screenerMarket = e.target.dataset.screenerMarket;
+    runTradeScreener(false, false);
+  });
+
+  el("screener-filter-select").addEventListener("change", (e) => {
+    state.screenerFilter = e.target.value;
+    renderTradeScreener();
+  });
+
+  el("screener-sort-select").addEventListener("change", (e) => {
+    state.screenerSort = e.target.value;
+    renderTradeScreener();
+  });
+
+  el("screener-scan-btn").addEventListener("click", () => runTradeScreener(true, false));
+  el("screener-deep-btn").addEventListener("click", () => runTradeScreener(true, true));
+
+  el("calc-mode-group").addEventListener("click", (e) => {
+    if (!e.target.matches("[data-calc-mode]")) return;
+    el("calc-mode-group").querySelectorAll("[data-calc-mode]").forEach((b) => b.classList.remove("active"));
+    e.target.classList.add("active");
+    state.calcMode = e.target.dataset.calcMode;
+    updateCalcFormulaHint();
+    renderTradeScreener();
+    if (state.data && state.data.trade_plan) {
+      const px = currencyPrefix(state.data.market, state.data.ticker);
+      const dec = state.data.last_close < 10 ? 4 : 2;
+      renderTradePlan(state.data.trade_plan, px, dec, state.data.slippage_bps, state.data.market, state.data.ticker);
+    }
+  });
+
+  const applyCalcInputs = () => {
+    const amt = Number(el("calc-amount-input").value);
+    const rsk = Number(el("calc-risk-input").value);
+    if (amt > 0) {
+      state.calcAmount = amt;
+      state.capital = amt;
+      el("capital-input").value = amt;
+      el("calc-quick-chips").querySelectorAll("[data-calc-amt]").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.calcAmt) === amt);
+      });
+    }
+    if (rsk >= 0.25 && rsk <= 5.0) {
+      state.calcRiskPct = rsk;
+      state.riskPct = rsk;
+      el("risk-pct-input").value = rsk;
+    }
+    updateCalcFormulaHint();
+    renderTradeScreener();
+    if (state.data && state.data.trade_plan) {
+      const px = currencyPrefix(state.data.market, state.data.ticker);
+      const dec = state.data.last_close < 10 ? 4 : 2;
+      renderTradePlan(state.data.trade_plan, px, dec, state.data.slippage_bps, state.data.market, state.data.ticker);
+    }
+  };
+
+  el("calc-amount-input").addEventListener("input", applyCalcInputs);
+  el("calc-risk-input").addEventListener("input", applyCalcInputs);
+  el("calc-quick-chips").addEventListener("click", (e) => {
+    if (!e.target.matches("[data-calc-amt]")) return;
+    const val = Number(e.target.dataset.calcAmt);
+    el("calc-amount-input").value = val;
+    applyCalcInputs();
   });
 
   el("chart-source-group").addEventListener("click", (e) => {
@@ -1002,8 +1344,7 @@ function initEvents() {
   el("earth-load-index-btn").addEventListener("click", () => {
     if (state.earthData && state.earthData.selected_country) {
       const c = state.earthData.selected_country;
-      selectInstrument(c.index_ticker, null);
-      el("asset-header").scrollIntoView({ behavior: "smooth", block: "start" });
+      selectInstrument(c.index_ticker, null, false, true);
     }
   });
   el("photo-modal-close").addEventListener("click", () => el("photo-modal").classList.add("hidden"));
@@ -1029,71 +1370,51 @@ function initEvents() {
     e.preventDefault();
     const val = el("ticker-input").value.trim().toUpperCase();
     if (!val) return;
-    selectInstrument(val, null);
+    selectInstrument(val, null, false, true);
     el("ticker-input").value = "";
   });
 
   el("refresh-btn").addEventListener("click", () => {
     loadTickerStrip();
-    selectInstrument(state.selectedTicker, state.selectedMarket, true);
-  });
-
-  el("toggle-scanner-btn").addEventListener("click", () => {
-    state.scannerOpen = !state.scannerOpen;
-    el("scanner-panel").classList.toggle("hidden", !state.scannerOpen);
-    el("toggle-scanner-btn").classList.toggle("active", state.scannerOpen);
-    if (state.scannerOpen && !state.scanResults) {
-      runMarketScan(false);
+    if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
+      runTradeScreener(true, false);
+    } else if (state.activeSection === "NEWS") {
+      loadSectorNews(true);
+      loadGlobalEarth(state.earthCountry, true);
+    } else if (state.activeSection === "BROKER") {
+      loadPaperPortfolio(true);
+      loadExecutions();
+    } else {
+      selectInstrument(state.selectedTicker, state.selectedMarket, true);
     }
   });
 
-  el("close-scanner-btn").addEventListener("click", () => {
-    state.scannerOpen = false;
-    el("scanner-panel").classList.add("hidden");
-    el("toggle-scanner-btn").classList.remove("active");
-  });
-
-  el("scan-market-group").addEventListener("click", (e) => {
-    if (!e.target.matches("[data-scan-market]")) return;
-    el("scan-market-group").querySelectorAll("[data-scan-market]").forEach((b) => b.classList.remove("active"));
-    e.target.classList.add("active");
-    state.scanMarket = e.target.dataset.scanMarket;
-    runMarketScan(false);
-  });
-
-  el("scan-dir-group").addEventListener("click", (e) => {
-    if (!e.target.matches("[data-scan-dir]")) return;
-    el("scan-dir-group").querySelectorAll("[data-scan-dir]").forEach((b) => b.classList.remove("active"));
-    e.target.classList.add("active");
-    state.scanDir = e.target.dataset.scanDir;
-    renderScannerTable();
-  });
-
-  el("scan-sort-select").addEventListener("change", (e) => {
-    state.scanSort = e.target.value;
-    renderScannerTable();
-  });
-
-  el("run-scan-btn").addEventListener("click", () => {
-    runMarketScan(true);
+  el("toggle-scanner-btn").addEventListener("click", () => {
+    switchSection("SIGNALS");
   });
 }
 
-async function runMarketScan(refresh = false) {
-  const btn = el("run-scan-btn");
-  const tbody = el("scanner-tbody");
-  btn.disabled = true;
-  btn.textContent = "SCANNING...";
-  el("scanner-meta").textContent = `Scanning ${state.scanMarket} (${state.interval.toUpperCase()} / ${state.horizon} bar)...`;
-  tbody.innerHTML = `<tr><td colspan="8" class="scanner-empty">Running purged walk-forward scan across ${escapeHtml(state.scanMarket)}...</td></tr>`;
+async function runTradeScreener(refresh = false, full = false) {
+  const btn = el("screener-scan-btn");
+  const deepBtn = el("screener-deep-btn");
+  const grid = el("screener-cards-grid");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "SCANNING...";
+  }
+  if (deepBtn) deepBtn.disabled = true;
+  el("screener-meta").textContent = `Scanning ${state.screenerMarket} · ${state.strategy} (${state.interval.toUpperCase()} / ${state.period.toUpperCase()})...`;
+  grid.innerHTML = `<div class="scanner-empty">Scanning ${escapeHtml(state.screenerMarket)} instruments with purged walk-forward &amp; ${escapeHtml(state.strategy)}...</div>`;
 
   try {
     const params = new URLSearchParams({
-      market: state.scanMarket,
+      market: state.screenerMarket,
+      strategy: state.strategy,
       horizon: String(state.horizon),
       interval: state.interval,
       period: state.period,
       slippage_bps: String(state.slippageBps),
+      full: full ? "true" : "false",
       refresh: refresh ? "true" : "false",
     });
     const resp = await fetch(`/api/scan?${params.toString()}`);
@@ -1102,72 +1423,241 @@ async function runMarketScan(refresh = false) {
       throw new Error(payload.detail || "Scan failed");
     }
     state.scanResults = payload;
-    el("scanner-meta").textContent =
-      `${payload.count} instruments · ${payload.interval.toUpperCase()} · ${payload.scanned_at}`;
-    renderScannerTable();
+    el("screener-meta").textContent =
+      `${payload.total_scanned} scanned · ${payload.strategy} · ${payload.interval.toUpperCase()} · ${payload.scanned_at}`;
+    if (el("sum-scanned")) el("sum-scanned").textContent = String(payload.total_scanned ?? payload.count);
+    if (el("sum-working")) el("sum-working").textContent = String(payload.strategy_working_count ?? 0);
+    if (el("sum-actionable")) el("sum-actionable").textContent = String(payload.actionable_count ?? 0);
+    if (el("sum-ready")) el("sum-ready").textContent = String(payload.trade_ready_count ?? 0);
+    if (el("home-stat-ready")) el("home-stat-ready").textContent = String(payload.trade_ready_count ?? 0);
+    if (el("home-stat-working")) {
+      el("home-stat-working").textContent = `${payload.strategy_working_count ?? 0} / ${payload.total_scanned ?? payload.count}`;
+    }
+    renderTradeScreener();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="scanner-empty down-text">Scan error: ${escapeHtml(err.message)}</td></tr>`;
+    grid.innerHTML = `<div class="scanner-empty down-text">Scan error: ${escapeHtml(err.message)}</div>`;
   } finally {
-    btn.disabled = false;
-    btn.textContent = "RUN SCAN";
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⚡ SCAN NOW";
+    }
+    if (deepBtn) deepBtn.disabled = false;
   }
 }
 
-function renderScannerTable() {
-  const tbody = el("scanner-tbody");
+async function paperTradeSignalCard(row, pm) {
+  if (!pm || pm.qty <= 0) {
+    setBanner("Cannot execute paper trade: calculated Qty is 0 (increase Amount).", true);
+    return;
+  }
+  const side = row.side === "SHORT" ? "SELL" : "BUY";
+  const body = {
+    broker: "PAPER",
+    ticker: row.ticker,
+    side,
+    quantity: Math.max(0.0001, pm.qty),
+    strategy: row.strategy || state.strategy,
+    entry_price: row.entry_price,
+    stop_loss: row.stop_loss,
+    take_profit: row.take_profit_1,
+    risk_pct: state.calcRiskPct || state.riskPct,
+    tradingsymbol: row.ticker,
+    exchange: row.market === "INDIA" ? "NSE" : row.market,
+    product: row.market === "CRYPTO" ? "SPOT" : "MIS",
+    order_type: "MARKET",
+    confirm_live: false,
+  };
+  try {
+    const resp = await fetch("/api/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "Paper trade failed");
+    const px = currencyPrefix(row.market, row.ticker);
+    setBanner(
+      `Paper Trade Opened: ${res.ticket.side} ${res.ticket.quantity} ${res.ticket.symbol} @ ${px}${res.ticket.entry_price} (SL ${px}${res.ticket.stop_loss} | TP1 ${px}${res.ticket.take_profit})`,
+    );
+    await loadExecutions();
+    await loadPaperPortfolio(false);
+  } catch (err) {
+    setBanner(`Paper trade error: ${err.message}`, true);
+  }
+}
+
+function renderTradeScreener() {
+  const grid = el("screener-cards-grid");
   const payload = state.scanResults;
-  if (!payload || !payload.items) return;
+  if (!grid || !payload || !payload.items) return;
 
   let rows = [...payload.items];
-  if (state.scanDir === "TAKE") {
+  const f = state.screenerFilter;
+  if (f === "TRADE_READY") {
+    rows = rows.filter((r) => !r.trade_decision.startsWith("NO TRADE") && r.strategy_successful);
+  } else if (f === "ACTIONABLE") {
     rows = rows.filter((r) => !r.trade_decision.startsWith("NO TRADE"));
-  } else if (state.scanDir !== "ALL") {
-    rows = rows.filter((r) => r.direction === state.scanDir);
+  } else if (f === "BUY") {
+    rows = rows.filter((r) => r.trade_decision === "TAKE BUY");
+  } else if (f === "SHORT") {
+    rows = rows.filter((r) => r.trade_decision === "TAKE SELL SHORT");
   }
 
   rows.sort((a, b) => {
-    if (state.scanSort === "oos") return b.oos_win_pct - a.oos_win_pct;
-    if (state.scanSort === "move") return Math.abs(b.expected_move_pct) - Math.abs(a.expected_move_pct);
-    if (state.scanSort === "conf") return b.predicted_win_pct - a.predicted_win_pct;
+    if (state.screenerSort === "pf") return (b.profit_factor || 0) - (a.profit_factor || 0);
+    if (state.screenerSort === "ret") return (b.net_oos_ret_pct || 0) - (a.net_oos_ret_pct || 0);
+    if (state.screenerSort === "rr") return (b.risk_reward_1 || 0) - (a.risk_reward_1 || 0);
+    if (state.screenerSort === "conf") return (b.predicted_win_pct || 0) - (a.predicted_win_pct || 0);
+    const aReady = (!a.trade_decision.startsWith("NO TRADE") && a.strategy_successful) ? 1 : 0;
+    const bReady = (!b.trade_decision.startsWith("NO TRADE") && b.strategy_successful) ? 1 : 0;
+    if (bReady !== aReady) return bReady - aReady;
     const aAct = a.trade_decision.startsWith("NO TRADE") ? 0 : 1;
     const bAct = b.trade_decision.startsWith("NO TRADE") ? 0 : 1;
     if (bAct !== aAct) return bAct - aAct;
-    return b.predicted_win_pct - a.predicted_win_pct;
+    const aWork = a.strategy_successful ? 1 : 0;
+    const bWork = b.strategy_successful ? 1 : 0;
+    if (bWork !== aWork) return bWork - aWork;
+    return (b.profit_factor || 0) - (a.profit_factor || 0);
   });
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="scanner-empty">No instruments match this filter.</td></tr>`;
+    const total = payload.items.length;
+    grid.innerHTML = `
+      <div class="screener-empty-box">
+        <div>
+          <strong>No assets match "${escapeHtml(f)}" in ${escapeHtml(state.screenerMarket)} right now</strong>
+          <p class="panel-meta">Scanned ${total} instruments: ${payload.strategy_working_count || 0} passed strategy expectancy (PF ≥ 1.02) and ${payload.actionable_count || 0} triggered active live signals.</p>
+        </div>
+        <div class="screener-empty-actions">
+          <button class="cmd-btn" id="empty-show-working-btn">SHOW ACTIONABLE ONLY</button>
+          <button class="action-btn" id="empty-show-all-btn">SHOW ALL ${total} SCANNED</button>
+        </div>
+      </div>
+    `;
+    const b1 = el("empty-show-working-btn");
+    const b2 = el("empty-show-all-btn");
+    if (b1) b1.addEventListener("click", () => { state.screenerFilter = "ACTIONABLE"; el("screener-filter-select").value = "ACTIONABLE"; renderTradeScreener(); });
+    if (b2) b2.addEventListener("click", () => { state.screenerFilter = "ALL"; el("screener-filter-select").value = "ALL"; renderTradeScreener(); });
     return;
   }
 
-  tbody.innerHTML = "";
+  grid.innerHTML = "";
   rows.forEach((r) => {
-    const pxPrefix = currencyPrefix(r.market, r.ticker);
-    const decimals = r.last_close < 10 ? 4 : 2;
-    const decCls = r.trade_decision === "TAKE BUY" ? "up" : r.trade_decision === "TAKE SELL SHORT" ? "down" : "";
-    const newsCls = r.news_condition === "BULLISH" ? "up-text" : r.news_condition === "BEARISH" ? "down-text" : "amber";
+    const px = currencyPrefix(r.market, r.ticker);
+    const dec = r.last_close < 10 ? 4 : 2;
+    const isBuy = r.trade_decision === "TAKE BUY" || r.side === "BUY";
+    const isActionable = !r.trade_decision.startsWith("NO TRADE");
+    const decCls = r.trade_decision === "TAKE BUY" ? "buy" : r.trade_decision === "TAKE SELL SHORT" ? "short" : "wait";
+    const mktLabel = r.market === "METALS" ? "COMMODITIES" : r.market;
+    const chgCls = r.daily_change_pct >= 0 ? "up-text" : "down-text";
+    const tpSign = isBuy ? "+" : "-";
 
-    const tr = document.createElement("tr");
-    tr.className = `scanner-row ${r.ticker === state.selectedTicker ? "active-row" : ""}`;
-    tr.innerHTML = `
-      <td>
-        <span class="scanner-sym">${escapeHtml(r.ticker)}</span>
-        <span class="scanner-name">${escapeHtml(r.name)}</span>
-      </td>
-      <td>${escapeHtml(r.market)}</td>
-      <td>${pxPrefix}${formatNum(r.last_close, decimals)}</td>
-      <td><span class="scanner-dir ${decCls}">${escapeHtml(r.trade_decision)} (${escapeHtml(r.trade_score)})</span></td>
-      <td class="amber">${r.predicted_win_pct.toFixed(1)}%</td>
-      <td class="cyan">${r.oos_win_pct.toFixed(1)}%</td>
-      <td>${pxPrefix}${formatNum(r.entry_price, decimals)} / ${pxPrefix}${formatNum(r.stop_loss, decimals)} / ${pxPrefix}${formatNum(r.take_profit_1, decimals)}</td>
-      <td class="${newsCls}">${escapeHtml(r.news_condition)}</td>
+    const pm = computePositionMetrics(
+      r.entry_price,
+      r.stop_loss,
+      r.take_profit_1,
+      r.take_profit_2 || r.take_profit_1,
+      r.market,
+      r.ticker,
+      state.calcMode,
+      state.calcAmount,
+      state.calcRiskPct
+    );
+    const qtyDec = pm.qty >= 10 ? 2 : 4;
+    const qtyStr = formatNum(pm.qty, pm.qty % 1 === 0 ? 0 : qtyDec);
+
+    const proofBadge = r.strategy_successful
+      ? `<span class="proof-badge good">✓ STRATEGY WORKING · PF ${(r.profit_factor || 0).toFixed(2)} · Net ${formatSignedPct(r.net_oos_ret_pct, 1)}</span>`
+      : `<span class="proof-badge weak">⚠ STRATEGY WEAK · PF ${(r.profit_factor || 0).toFixed(2)} · Net ${formatSignedPct(r.net_oos_ret_pct, 1)}</span>`;
+
+    const spotNote = (r.market === "CRYPTO" && r.trade_decision === "TAKE SELL SHORT")
+      ? `<div class="spot-note">Note: CoinDCX Spot is Long-Only (short applies to Futures; Spot L/Cash ${formatSignedPct(r.long_flat_ret_pct, 1)}).</div>`
+      : "";
+
+    const reasonsHtml = (r.reasons || []).map((chk) => {
+      const cls = chk.status === "PASS" ? "pass" : chk.status === "FAIL" ? "fail" : "warn";
+      return `<span class="mini-rule ${cls}" title="${escapeHtml(chk.detail)}">${chk.status === "PASS" ? "✓" : chk.status === "FAIL" ? "✕" : "!"} ${escapeHtml(chk.rule)}</span>`;
+    }).join("");
+
+    const card = document.createElement("article");
+    card.className = `signal-card ${isActionable && r.strategy_successful ? "trade-ready-card" : ""}`;
+    card.innerHTML = `
+      <div class="signal-card-head">
+        <div>
+          <span class="market-badge">${escapeHtml(mktLabel)}</span>
+          <strong class="signal-sym">${escapeHtml(r.ticker)}</strong>
+          <span class="signal-name">${escapeHtml(r.name)}</span>
+        </div>
+        <div class="signal-price-col">
+          <strong>${px}${formatNum(r.last_close, dec)}</strong>
+          <span class="${chgCls}">${formatSignedPct(r.daily_change_pct)}</span>
+        </div>
+      </div>
+
+      <div class="signal-badges-row">
+        <span class="decision-badge ${decCls}">${escapeHtml(r.trade_decision)} (${escapeHtml(r.trade_score)})</span>
+        ${proofBadge}
+      </div>
+
+      <div class="signal-levels-grid">
+        <div><span>ENTRY</span><strong>${px}${formatNum(r.entry_price, dec)}</strong></div>
+        <div><span class="down-text">STOP LOSS</span><strong class="down-text">${px}${formatNum(r.stop_loss, dec)} (-${Number(r.stop_distance_pct || 0).toFixed(2)}%)</strong></div>
+        <div><span class="up-text">TARGET 1 (${r.risk_reward_1}R)</span><strong class="up-text">${px}${formatNum(r.take_profit_1, dec)} (${tpSign}${Number(r.target_1_pct || 0).toFixed(2)}%)</strong></div>
+        <div><span class="up-text">TARGET 2 (${r.risk_reward_2 || r.risk_reward_1}R)</span><strong class="up-text">${px}${formatNum(r.take_profit_2 || r.take_profit_1, dec)} (${tpSign}${Number(r.target_2_pct || r.target_1_pct || 0).toFixed(2)}%)</strong></div>
+      </div>
+
+      <div class="signal-pnl-box">
+        <div class="pnl-cell">
+          <span>QTY (${state.calcMode === "RISK" ? `RISK ${state.calcRiskPct}%` : "BY AMOUNT"})</span>
+          <strong class="cyan">${qtyStr} units</strong>
+          <small>${px}${formatNum(pm.capitalUsed, 0)} used</small>
+        </div>
+        <div class="pnl-cell">
+          <span class="down-text">MAX LOSS AT SL</span>
+          <strong class="down-text">-${px}${formatNum(pm.slLossAmt, 2)}</strong>
+          <small>-${pm.slLossPct.toFixed(2)}% price (${pm.slCapPct.toFixed(2)}% cap)</small>
+        </div>
+        <div class="pnl-cell">
+          <span class="up-text">PROFIT AT TP1</span>
+          <strong class="up-text">+${px}${formatNum(pm.tp1ProfitAmt, 2)}</strong>
+          <small>+${pm.tp1ProfitPct.toFixed(2)}% price (+${pm.tp1CapPct.toFixed(2)}% cap)</small>
+        </div>
+        <div class="pnl-cell">
+          <span class="up-text">PROFIT AT TP2</span>
+          <strong class="up-text">+${px}${formatNum(pm.tp2ProfitAmt, 2)}</strong>
+          <small>+${pm.tp2ProfitPct.toFixed(2)}% price (+${pm.tp2CapPct.toFixed(2)}% cap)</small>
+        </div>
+      </div>
+
+      <div class="signal-clarification">
+        <div class="clarification-headline">${escapeHtml(r.headline || r.combined_stance)}</div>
+        ${spotNote}
+        <div class="signal-reasons-pills">${reasonsHtml}</div>
+        <div class="signal-stats-line">
+          <span>OOS Spot L/Cash: <strong class="${r.long_flat_ret_pct >= 0 ? "up-text" : "down-text"}">${formatSignedPct(r.long_flat_ret_pct, 1)}</strong></span>
+          <span>Sharpe: <strong>${Number(r.sharpe_ratio || 0).toFixed(2)}</strong></span>
+          <span>DD: <strong>${Number(r.max_drawdown_pct || 0).toFixed(1)}%</strong></span>
+          <span>Trades: <strong>${r.strategy_trades || 0} (${r.strategy_win_pct != null ? `${r.strategy_win_pct}%` : "--"} win)</strong></span>
+        </div>
+      </div>
+
+      <div class="signal-card-actions">
+        <button class="action-btn card-chart-btn">📊 CHART &amp; FULL ANALYSIS</button>
+        <button class="cmd-btn card-paper-btn">⚡ PAPER TRADE (${qtyStr} QTY)</button>
+      </div>
     `;
-    tr.addEventListener("click", () => {
-      selectInstrument(r.ticker, r.market);
-      renderScannerTable();
-      el("asset-header").scrollIntoView({ behavior: "smooth", block: "start" });
+
+    card.querySelector(".card-chart-btn").addEventListener("click", () => {
+      selectInstrument(r.ticker, r.market, false, true);
     });
-    tbody.appendChild(tr);
+    card.querySelector(".card-paper-btn").addEventListener("click", () => {
+      paperTradeSignalCard(r, pm);
+    });
+    grid.appendChild(card);
   });
 }
 
@@ -1457,12 +1947,24 @@ async function submitQuantOrder() {
 async function quickPaperSuggestion() {
   if (!state.data || !state.data.trade_plan) return;
   const tp = state.data.trade_plan;
+  const pm = computePositionMetrics(
+    tp.entry_price,
+    tp.stop_loss,
+    tp.take_profit_1,
+    tp.take_profit_2,
+    state.selectedMarket,
+    state.selectedTicker,
+    state.calcMode,
+    state.calcAmount || state.capital,
+    state.calcRiskPct || state.riskPct
+  );
+  const qty = pm.qty > 0 ? pm.qty : Math.max(0.0001, tp.recommended_units);
   const side = tp.side === "SHORT" ? "SELL" : "BUY";
   const body = {
     broker: "PAPER",
     ticker: state.selectedTicker,
     side,
-    quantity: Math.max(0.0001, tp.recommended_units),
+    quantity: Math.max(0.0001, qty),
     strategy: state.strategy,
     entry_price: tp.entry_price,
     stop_loss: tp.stop_loss,
@@ -1902,6 +2404,7 @@ function renderGlobalEarthDetails(data) {
 
 async function boot() {
   updateClock();
+  updateCalcFormulaHint();
   setInterval(() => {
     updateClock();
     tickLiveNews();
@@ -1922,7 +2425,8 @@ async function boot() {
   loadBrokerStatus();
   loadExecutions();
   loadPaperPortfolio(false);
-  await selectInstrument("^NSEI", "INDIA");
+  switchSection("HOME", { skipLoad: true });
+  selectInstrument("^NSEI", "INDIA");
 }
 
 boot();
