@@ -19,8 +19,8 @@
     <header class="topbar">
       <div class="brand-group">
         <span class="brand-badge">QUANT<span class="amber">TERM</span></span>
-        <button class="status-pill live-toggle" id="live-auto-btn" title="Toggle 30s live auto-refresh">
-          <span class="pulse-dot"></span> <span id="live-auto-label">AUTO LIVE: OFF</span>
+        <button class="status-pill live-toggle live-active" id="live-auto-btn" title="Toggle live auto-refresh for Quant Charts & Global Markets">
+          <span class="pulse-dot"></span> <span id="live-auto-label">AUTO LIVE: ON (15s)</span>
         </button>
         <span class="clock-text" id="terminal-clock">--:--:-- IST</span>
       </div>
@@ -90,37 +90,40 @@
 
     <!-- VIEW 1: HOME OVERVIEW -->
     <section class="section-view" id="home-view">
+      <!-- 1. Premium Hero Banner -->
       <div class="home-hero panel-box">
         <div class="home-hero-top">
           <div>
-            <div class="kpi-label">INSTITUTIONAL MULTI-ASSET QUANT TERMINAL</div>
-            <h1 class="home-title">Trade-Ready Signals, Exact Position Sizing &amp; Clean Market Sections</h1>
+            <div class="hero-live-eyebrow"><span class="pulse-dot"></span> LIVE MULTI-ASSET AI QUANT DESK</div>
+            <h1 class="home-title">Trade Smarter Across Global Markets, India, Crypto &amp; Commodities</h1>
             <p class="home-subtitle">
-              Every trade card below filters Crypto, Indian Stocks, Global Stocks, Commodities, and Forex where the selected quant strategy is profitable out-of-sample, showing your exact Qty, Stop Loss, Target 1 &amp; Target 2 profit/loss in amount and %, plus why to take or skip the trade.
+              Auto-updating quant charts, live global market pulse across 10 major countries, real-time news mood radar, and strategy-verified signals with exact Qty, Stop Loss, and Target profit/loss calculated for your amount.
             </p>
           </div>
           <div class="home-hero-actions">
-            <button class="cmd-btn" id="home-open-signals-btn">⚡ OPEN FULL SCREENER</button>
-            <button class="action-btn" id="home-open-broker-btn">💼 PAPER PORTFOLIO</button>
+            <button class="cmd-btn" id="home-open-signals-btn">⚡ Explore Trade Signals</button>
+            <button class="action-btn hero-accent-crypto" id="home-jump-crypto-btn">₿ Live Crypto Chart</button>
+            <button class="action-btn hero-accent-india" id="home-jump-india-btn">🇮🇳 Live Nifty 50 Chart</button>
+            <button class="action-btn" id="home-open-broker-btn">💼 Paper Portfolio</button>
           </div>
         </div>
         <div class="home-stats-row">
-          <div class="home-stat-card">
+          <div class="home-stat-card stat-up">
             <span>TRADE-READY NOW</span>
             <strong class="up-text" id="home-stat-ready">--</strong>
             <small>Strategy Working + Signal Active</small>
           </div>
-          <div class="home-stat-card">
+          <div class="home-stat-card stat-cyan">
             <span>STRATEGY PROFITABLE</span>
             <strong class="cyan" id="home-stat-working">--</strong>
             <small>Net PF ≥ 1.02 After Slippage</small>
           </div>
-          <div class="home-stat-card">
+          <div class="home-stat-card stat-amber">
             <span>ACTIVE QUANT STRATEGY</span>
             <strong class="amber" id="home-stat-strategy">CRYPTO_TREND_PRO</strong>
             <small id="home-stat-timeframe">1D · 5Y Lookback</small>
           </div>
-          <div class="home-stat-card">
+          <div class="home-stat-card stat-purple">
             <span>CAPITAL / RISK SETTING</span>
             <strong id="home-stat-capital">10,000 (AMOUNT)</strong>
             <small>Instant Qty, Loss &amp; Profit Calc</small>
@@ -128,38 +131,107 @@
         </div>
       </div>
 
+      <!-- 2. Live Global Markets Board -->
+      <div class="panel-box home-global-panel" id="home-global-markets">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="panel-title">🌎 LIVE GLOBAL MARKETS · BOOMING COUNTRIES &amp; INDICES</span>
+            <span class="panel-meta" id="home-global-meta">Syncing live quotes across 10 major global regions...</span>
+          </div>
+          <button class="action-btn" id="home-open-globe-btn">🌍 Open 3D Earth &amp; Photo News →</button>
+        </div>
+        <div class="home-booming-strip" id="home-booming-strip">
+          <span class="tape-loading">Loading top booming markets worldwide...</span>
+        </div>
+        <div class="home-global-grid" id="home-global-grid">
+          <div class="scanner-empty">Fetching global indices (India, USA, UK, EU, Japan, China, Korea, Australia, Gold/Oil, Crypto)...</div>
+        </div>
+      </div>
+
+      <!-- 3. Live Market Mood & 3-Step Quick-Start Guide -->
+      <div class="home-features-row">
+        <div class="panel-box home-mood-card" id="home-mood-card">
+          <div class="panel-head chart-head-wrap">
+            <span class="panel-title">📡 LIVE GLOBAL NEWS MOOD RADAR</span>
+            <span class="news-cond-badge" id="home-mood-badge">SYNCING</span>
+          </div>
+          <div class="mood-overview">
+            <div class="mood-score-line">
+              <span>OVERALL SENTIMENT</span>
+              <strong id="home-mood-score">--</strong>
+            </div>
+            <div class="mood-gauge-bar">
+              <div class="mood-gauge-fill" id="home-mood-bar" style="width: 50%"></div>
+            </div>
+          </div>
+          <div class="mood-sector-list" id="home-sector-mood-list">
+            <div class="tape-loading">Scoring live Geopolitics, Business, Economic, Global, Indian &amp; Crypto feeds...</div>
+          </div>
+        </div>
+
+        <div class="panel-box home-guide-card" id="home-guide-card">
+          <div class="panel-head">
+            <span class="panel-title">🧭 HOW TO USE THIS TERMINAL (3 SIMPLE STEPS)</span>
+          </div>
+          <div class="guide-steps">
+            <div class="guide-step-item">
+              <span class="guide-num">1</span>
+              <div>
+                <strong>Select Strategy &amp; Your Trade Amount</strong>
+                <p>Pick your preferred strategy (default <code>CRYPTO_TREND_PRO</code>) and enter how much you want to invest or risk per trade.</p>
+              </div>
+            </div>
+            <div class="guide-step-item">
+              <span class="guide-num">2</span>
+              <div>
+                <strong>Filter Profitable Trade-Ready Signals</strong>
+                <p>Scroll down to see only Crypto, Stocks, Commodities, or Forex passing expectancy &amp; confluence checks—with exact Qty, SL, TP1 &amp; TP2 profit/loss.</p>
+              </div>
+            </div>
+            <div class="guide-step-item">
+              <span class="guide-num">3</span>
+              <div>
+                <strong>Track Auto-Updating Charts &amp; Paper Trade</strong>
+                <p>Open any market tab to watch candles, Entry/SL/TP lines, and forecast arrows update automatically—and test live with zero-risk Paper Trading.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Market Explorer Cards -->
       <div class="market-cards-grid">
-        <button class="market-nav-card" data-jump-section="INDIA">
+        <button class="market-nav-card mnc-india" data-jump-section="INDIA">
           <div class="mnc-head"><span class="market-badge">🇮🇳 INDIA</span><span class="amber">NSE / NFO</span></div>
           <strong>India &amp; NIFTY 50 Desk</strong>
           <p>NIFTY 50, BankNifty, Reliance, Suzlon, HAL &amp; 50+ Indian stocks with Zerodha MIS/NFO levels.</p>
           <span class="mnc-cta">Open India Market →</span>
         </button>
-        <button class="market-nav-card" data-jump-section="CRYPTO">
+        <button class="market-nav-card mnc-crypto" data-jump-section="CRYPTO">
           <div class="mnc-head"><span class="market-badge">₿ CRYPTO</span><span class="cyan">24/7 COINDCX</span></div>
           <strong>Crypto Trading Desk</strong>
           <p>Bitcoin, Ethereum, Solana, BNB, XRP, Worldcoin &amp; 25 coins with Spot Long/Cash + Chandelier ATR.</p>
           <span class="mnc-cta">Open Crypto Market →</span>
         </button>
-        <button class="market-nav-card" data-jump-section="GLOBAL">
+        <button class="market-nav-card mnc-global" data-jump-section="GLOBAL">
           <div class="mnc-head"><span class="market-badge">🌎 GLOBAL</span><span class="up-text">US / EU / APAC</span></div>
           <strong>Global Blue Chips &amp; Indices</strong>
           <p>S&amp;P 500, NASDAQ, NVIDIA, Apple, Microsoft, TSMC, ASML &amp; Top 50 global equities.</p>
           <span class="mnc-cta">Open Global Market →</span>
         </button>
-        <button class="market-nav-card" data-jump-section="COMMODITIES">
+        <button class="market-nav-card mnc-comm" data-jump-section="COMMODITIES">
           <div class="mnc-head"><span class="market-badge">🪙 COMMODITIES</span><span class="amber">METALS &amp; ENERGY</span></div>
           <strong>Gold, Silver, Crude Oil &amp; Metals</strong>
           <p>Gold, Silver, WTI &amp; Brent Crude, Natural Gas, Copper, plus India Gold/Silver BeES ETFs.</p>
           <span class="mnc-cta">Open Commodities →</span>
         </button>
-        <button class="market-nav-card" data-jump-section="FOREX">
+        <button class="market-nav-card mnc-fx" data-jump-section="FOREX">
           <div class="mnc-head"><span class="market-badge">💱 FOREX</span><span class="cyan">GLOBAL FX</span></div>
           <strong>Currency Pairs &amp; DXY</strong>
           <p>USD/INR, EUR/USD, GBP/USD, USD/JPY, AUD/USD, EUR/INR &amp; US Dollar Index forecasts.</p>
           <span class="mnc-cta">Open Forex Market →</span>
         </button>
-        <button class="market-nav-card" data-jump-section="NEWS">
+        <button class="market-nav-card mnc-news" data-jump-section="NEWS">
           <div class="mnc-head"><span class="market-badge">📰 MACRO</span><span class="up-text">LIVE WIRE</span></div>
           <strong>Multi-Sector News &amp; Global Earth</strong>
           <p>Live Geopolitics, Business, Indian &amp; Crypto headlines plus 3D country radar &amp; photo news.</p>
@@ -426,7 +498,10 @@
             <div class="panel-head chart-head-wrap">
               <div>
                 <span class="panel-title">PRICE CHART · UP/DOWN FORECAST · BUY/SELL INDICATION</span>
-                <span class="panel-meta" id="price-chart-hover">Hover or touch chart for OHLCV &amp; indicators</span>
+                <div class="chart-meta-row">
+                  <span class="panel-meta" id="price-chart-hover">Hover or touch chart for OHLCV &amp; indicators</span>
+                  <span class="chart-live-badge" id="chart-live-badge"><i class="pulse-dot"></i> AUTO-SYNC</span>
+                </div>
               </div>
               <div class="chart-toolbar">
                 <div class="overlay-toggles" id="chart-source-group" title="Switch Quant Signal Chart vs Live TradingView Chart">

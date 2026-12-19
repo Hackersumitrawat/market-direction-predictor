@@ -36,8 +36,11 @@ const state = {
   calcAmount: 10000,
   calcRiskPct: 1.0,
   overlays: { ema: true, sma: true, bb: false, vwap: false, signals: true, forecast: true },
-  liveAuto: false,
+  liveAuto: true,
   liveTimer: null,
+  chartCountdown: 15,
+  isFetchingAnalysis: false,
+  lastChartSyncAt: "",
   newsSector: "ALL",
   newsCountdown: 10,
   sectorNews: null,
@@ -339,11 +342,41 @@ async function loadTickerStrip() {
   }
 }
 
-async function selectInstrument(ticker, market = null, refresh = false, openMarketSection = false) {
+function liveRefreshSeconds() {
+  return ["1m", "3m", "5m", "15m", "1h"].includes(state.interval) ? 15 : 30;
+}
+
+function updateLiveAutoBadges() {
+  const btn = el("live-auto-btn");
+  const lbl = el("live-auto-label");
+  if (btn) btn.classList.toggle("live-active", state.liveAuto);
+  if (lbl) {
+    lbl.textContent = state.liveAuto
+      ? `AUTO LIVE: ON (${state.chartCountdown}s)`
+      : "AUTO LIVE: OFF";
+  }
+  const badge = el("chart-live-badge");
+  if (badge) {
+    if (state.liveAuto) {
+      badge.className = "chart-live-badge active";
+      const syncTxt = state.lastChartSyncAt ? `SYNCED ${state.lastChartSyncAt} · ` : "";
+      badge.innerHTML = `<i class="pulse-dot"></i> LIVE · ${syncTxt}${state.chartCountdown}s`;
+    } else {
+      badge.className = "chart-live-badge paused";
+      badge.innerHTML = `<i class="pulse-dot"></i> PAUSED`;
+    }
+  }
+}
+
+async function selectInstrument(ticker, market = null, refresh = false, openMarketSection = false, silent = false) {
+  if (silent && state.isFetchingAnalysis) return;
+  state.isFetchingAnalysis = true;
   state.selectedTicker = ticker.trim().toUpperCase();
   if (market) state.selectedMarket = market;
-  renderWatchlist();
-  setBanner(`Analyzing ${state.selectedTicker} (${state.interval.toUpperCase()}) with purged walk-forward & live news...`);
+  if (!silent) {
+    renderWatchlist();
+    setBanner(`Analyzing ${state.selectedTicker} (${state.interval.toUpperCase()}) with purged walk-forward & live news...`);
+  }
 
   try {
     const params = new URLSearchParams({
@@ -369,13 +402,19 @@ async function selectInstrument(ticker, market = null, refresh = false, openMark
     state.selectedMarket = payload.market;
     const secKey = marketToSection(payload.market);
     state.lastTickerByMarket[secKey] = payload.ticker;
-    setBanner("");
+    state.lastChartSyncAt = new Date().toLocaleTimeString("en-IN", { hour12: false });
+    if (!silent) setBanner("");
     if (openMarketSection) {
       switchSection(secKey, { skipLoad: true });
     }
     renderAnalysis(payload);
+    updateLiveAutoBadges();
   } catch (err) {
-    setBanner(`Error analyzing ${state.selectedTicker} (${state.interval}): ${err.message}`, true);
+    if (!silent) {
+      setBanner(`Error analyzing ${state.selectedTicker} (${state.interval}): ${err.message}`, true);
+    }
+  } finally {
+    state.isFetchingAnalysis = false;
   }
 }
 
@@ -449,8 +488,10 @@ function renderAnalysis(d) {
   renderFactors(d);
   renderNews(d.news);
   syncExecTicketFromAnalysis(d);
-  renderActiveChartView();
-  drawEquityChart();
+  requestAnimationFrame(() => {
+    renderActiveChartView();
+    drawEquityChart();
+  });
 }
 
 function tvIntervalFor(iv) {
@@ -671,19 +712,25 @@ function renderNews(news) {
 
 /* Custom Bloomberg Canvas Charts with Entry/Exit Trade Markers & Levels */
 function setupHiDpiCanvas(canvas) {
+  if (!canvas || !canvas.parentElement) return null;
   const rect = canvas.parentElement.getBoundingClientRect();
+  if (rect.width < 20 || rect.height < 20) return null;
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.max(300, Math.floor((rect.width - 12) * dpr));
-  canvas.height = Math.max(180, Math.floor((rect.height - 12) * dpr));
+  const w = rect.width - 12;
+  const h = rect.height - 12;
+  canvas.width = Math.max(300, Math.floor(w * dpr));
+  canvas.height = Math.max(180, Math.floor(h * dpr));
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { ctx, w: rect.width - 12, h: rect.height - 12 };
+  return { ctx, w, h };
 }
 
 function drawPriceChart(hoverIdx = null) {
   if (!state.data || !state.data.price_series.length) return;
   const canvas = el("price-canvas");
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const setup = setupHiDpiCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
   const series = state.data.price_series.slice(-state.chartBars);
 
   const pad = { top: 16, right: 68, bottom: 24, left: 10 };
@@ -939,7 +986,9 @@ function drawPriceChart(hoverIdx = null) {
 function drawEquityChart(hoverIdx = null) {
   if (!state.data || !state.data.equity_curve.length) return;
   const canvas = el("equity-canvas");
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const setup = setupHiDpiCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
   const eq = state.data.equity_curve;
 
   const pad = { top: 14, right: 56, bottom: 24, left: 10 };
@@ -1053,29 +1102,47 @@ function attachChartInteractions() {
   window.addEventListener("resize", () => {
     drawPriceChart();
     drawEquityChart();
+    drawEarthGlobe();
   });
+
+  if (typeof window.ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (state.data) {
+        drawPriceChart();
+        drawEquityChart();
+      }
+      if (state.earthData) {
+        drawEarthGlobe();
+      }
+    });
+    const qWrap = el("quant-chart-wrap");
+    const eqWrap = el("equity-canvas")?.parentElement;
+    const earthWrap = el("earth-canvas")?.parentElement;
+    if (qWrap) ro.observe(qWrap);
+    if (eqWrap) ro.observe(eqWrap);
+    if (earthWrap) ro.observe(earthWrap);
+  }
 }
 
 function toggleAutoLive() {
   state.liveAuto = !state.liveAuto;
-  const btn = el("live-auto-btn");
-  btn.classList.toggle("live-active", state.liveAuto);
-  el("live-auto-label").textContent = state.liveAuto ? "AUTO LIVE: 30S" : "AUTO LIVE: OFF";
+  state.chartCountdown = liveRefreshSeconds();
+  updateLiveAutoBadges();
+}
 
-  if (state.liveTimer) {
-    clearInterval(state.liveTimer);
-    state.liveTimer = null;
+function tickLiveAuto() {
+  if (!state.liveAuto) return;
+  state.chartCountdown -= 1;
+  if (state.chartCountdown <= 0) {
+    state.chartCountdown = liveRefreshSeconds();
+    loadTickerStrip();
+    if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection)) {
+      selectInstrument(state.selectedTicker, state.selectedMarket, true, false, true);
+    } else if (state.activeSection === "HOME") {
+      loadGlobalEarth(state.earthCountry, true);
+    }
   }
-  if (state.liveAuto) {
-    state.liveTimer = setInterval(() => {
-      loadTickerStrip();
-      if (state.activeSection === "HOME" || state.activeSection === "SIGNALS") {
-        runTradeScreener(true, false);
-      } else if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection)) {
-        selectInstrument(state.selectedTicker, state.selectedMarket, true);
-      }
-    }, 30_000);
-  }
+  updateLiveAutoBadges();
 }
 
 function initEvents() {
@@ -1097,6 +1164,15 @@ function initEvents() {
   }
   if (el("home-open-broker-btn")) {
     el("home-open-broker-btn").addEventListener("click", () => switchSection("BROKER"));
+  }
+  if (el("home-open-globe-btn")) {
+    el("home-open-globe-btn").addEventListener("click", () => switchSection("NEWS"));
+  }
+  if (el("home-jump-crypto-btn")) {
+    el("home-jump-crypto-btn").addEventListener("click", () => switchSection("CRYPTO"));
+  }
+  if (el("home-jump-india-btn")) {
+    el("home-jump-india-btn").addEventListener("click", () => switchSection("INDIA"));
   }
   if (el("market-filter-signals-btn")) {
     el("market-filter-signals-btn").addEventListener("click", () => {
@@ -1700,6 +1776,8 @@ function renderSectorNews(data) {
     });
   });
 
+  renderHomeSectorMood(data);
+
   const grid = el("sector-news-grid");
   const articles = data.articles || [];
   if (!articles.length) {
@@ -2296,6 +2374,120 @@ function initEarthGlobe() {
   }, 60);
 }
 
+function renderHomeSectorMood(data) {
+  const list = el("home-sector-mood-list");
+  if (!list) return;
+  const summary = data.sector_summary || {};
+  const entries = Object.entries(summary);
+  if (!entries.length) return;
+
+  const avgScore = entries.reduce((acc, [, info]) => acc + Number(info.score_pct || 0), 0) / entries.length;
+  const overallCond = avgScore >= 10 ? "BULLISH" : avgScore <= -10 ? "BEARISH" : "NEUTRAL";
+  const badge = el("home-mood-badge");
+  if (badge) {
+    badge.textContent = overallCond;
+    badge.className = `news-cond-badge ${overallCond === "BULLISH" ? "cond-bullish" : overallCond === "BEARISH" ? "cond-bearish" : "cond-neutral"}`;
+  }
+  const scoreEl = el("home-mood-score");
+  if (scoreEl) {
+    scoreEl.textContent = `${avgScore >= 0 ? "+" : ""}${avgScore.toFixed(1)} (${overallCond})`;
+    scoreEl.className = overallCond === "BULLISH" ? "up-text" : overallCond === "BEARISH" ? "down-text" : "amber";
+  }
+  const barEl = el("home-mood-bar");
+  if (barEl) {
+    const pct = Math.max(5, Math.min(95, 50 + avgScore * 0.8));
+    barEl.style.width = `${pct}%`;
+    barEl.style.background = overallCond === "BULLISH"
+      ? "linear-gradient(90deg, #00b894, #00e676)"
+      : overallCond === "BEARISH"
+      ? "linear-gradient(90deg, #ff4d6d, #ff758f)"
+      : "linear-gradient(90deg, #f4c430, #ff9f1c)";
+  }
+
+  list.innerHTML = entries.map(([sec, info]) => {
+    const s = Number(info.score_pct || 0);
+    const pct = Math.max(8, Math.min(96, 50 + s * 0.9));
+    const cls = info.condition === "BULLISH" ? "up-text" : info.condition === "BEARISH" ? "down-text" : "amber";
+    const fillCls = info.condition === "BULLISH" ? "fill-up" : info.condition === "BEARISH" ? "fill-down" : "fill-neutral";
+    return `
+      <button class="mood-sector-row" data-mood-sec="${escapeHtml(sec)}">
+        <span class="mood-sec-name">${escapeHtml(sec)}</span>
+        <span class="mood-bar-track"><i class="mood-bar-fill ${fillCls}" style="width:${pct}%"></i></span>
+        <strong class="${cls}">${s >= 0 ? "+" : ""}${s.toFixed(1)}</strong>
+      </button>
+    `;
+  }).join("");
+
+  list.querySelectorAll("[data-mood-sec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.newsSector = btn.dataset.moodSec;
+      el("news-sector-tabs").querySelectorAll("[data-news-sector]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.newsSector === state.newsSector);
+      });
+      switchSection("NEWS");
+      loadSectorNews(false);
+    });
+  });
+}
+
+function renderHomeGlobalMarkets(data) {
+  const grid = el("home-global-grid");
+  const strip = el("home-booming-strip");
+  const meta = el("home-global-meta");
+  if (!grid || !strip) return;
+
+  if (meta) {
+    meta.textContent = `Updated ${data.updated_at} · Live quotes across ${(data.regions || []).length} major global regions`;
+  }
+
+  const leaders = (data.booming_leaderboard || []).slice(0, 3);
+  strip.innerHTML = leaders.length
+    ? leaders.map((reg, idx) => {
+        const cls = reg.change_pct >= 0 ? "up-text" : "down-text";
+        return `
+          <button class="boom-pill" data-global-tk="${escapeHtml(reg.index_ticker)}">
+            <span class="amber">#${idx + 1} HOT</span>
+            <strong>${escapeHtml(reg.flag)} ${escapeHtml(reg.country)}</strong>
+            <span class="boom-idx">${escapeHtml(reg.index_name)}</span>
+            <strong class="${cls}">${formatSignedPct(reg.change_pct)}</strong>
+          </button>
+        `;
+      }).join("")
+    : `<span class="tape-loading">Waiting for live global leaderboard...</span>`;
+
+  const regions = data.regions || [];
+  grid.innerHTML = regions.map((reg) => {
+    const chg = Number(reg.change_pct || 0);
+    const chgCls = chg >= 0 ? "up-text" : "down-text";
+    const statusKey = String(reg.status || "FLAT").toLowerCase();
+    const px = reg.price !== null && reg.price !== undefined ? formatNum(reg.price, reg.price < 10 ? 4 : 2) : "N/A";
+    return `
+      <button class="global-mkt-card" data-global-tk="${escapeHtml(reg.index_ticker)}">
+        <div class="gmc-top">
+          <span class="gmc-flag">${escapeHtml(reg.flag)}</span>
+          <span class="mkt-status-chip ${escapeHtml(statusKey)}">${escapeHtml(reg.status || "FLAT")}</span>
+        </div>
+        <strong class="gmc-country">${escapeHtml(reg.country)}</strong>
+        <span class="gmc-index">${escapeHtml(reg.index_name)}</span>
+        <div class="gmc-bottom">
+          <span class="gmc-px">${px}</span>
+          <strong class="${chgCls}">${formatSignedPct(chg)}</strong>
+        </div>
+      </button>
+    `;
+  }).join("");
+
+  const bindJump = (container) => {
+    container.querySelectorAll("[data-global-tk]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectInstrument(btn.dataset.globalTk, null, false, true);
+      });
+    });
+  };
+  bindJump(strip);
+  bindJump(grid);
+}
+
 async function loadGlobalEarth(countryId = "INDIA", refresh = false) {
   state.earthCountry = countryId;
   try {
@@ -2305,6 +2497,7 @@ async function loadGlobalEarth(countryId = "INDIA", refresh = false) {
     state.earthData = data;
     el("earth-meta").textContent = `Updated ${data.updated_at} · Click any pin or country button to inspect market & photo news`;
     renderGlobalEarthDetails(data);
+    renderHomeGlobalMarkets(data);
     drawEarthGlobe();
   } catch (err) {
     el("earth-meta").textContent = `Earth feed unavailable: ${err.message}`;
@@ -2405,9 +2598,12 @@ function renderGlobalEarthDetails(data) {
 async function boot() {
   updateClock();
   updateCalcFormulaHint();
+  state.chartCountdown = liveRefreshSeconds();
+  updateLiveAutoBadges();
   setInterval(() => {
     updateClock();
     tickLiveNews();
+    tickLiveAuto();
   }, 1000);
   setInterval(() => {
     if (state.paperPortfolio && state.paperPortfolio.open_positions && state.paperPortfolio.open_positions.length > 0) {
