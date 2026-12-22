@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pandas as pd
+from fno_engine import reprice_fno_position_pnl
 from predictor import fetch_recent_quote
 
 
@@ -442,13 +443,142 @@ def _fetch_live_quote(ticker: str, fallback_price: float, demo: bool = False) ->
         return fallback_price
 
 
+def execute_fno_order(
+    broker: str,
+    fno_payload: dict[str, Any],
+    fno_strategy_id: str,
+    exchange: str | None = None,
+    product: str = "NRML",
+    order_type: str = "MARKET",
+    confirm_live: bool = False,
+) -> dict[str, Any]:
+    """Execute a multi-leg F&O strategy in Paper mode or live Zerodha NFO/BFO."""
+    norm_broker = broker.strip().upper()
+    strat = next(
+        (s for s in fno_payload.get("strategies", []) if s["id"] == fno_strategy_id),
+        None,
+    )
+    if strat is None:
+        raise ValueError(f"Unknown F&O strategy '{fno_strategy_id}'.")
+
+    if norm_broker != "PAPER" and not confirm_live:
+        raise ValueError("Live F&O execution requires confirm_live=True safety arming.")
+
+    spec = fno_payload["spec"]
+    ticker = str(fno_payload["ticker"]).upper()
+    spot = float(fno_payload["spot"])
+    legs = strat["legs"]
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    exch = (exchange or spec["exchange"] or "NFO").strip().upper()
+
+    if norm_broker == "PAPER":
+        pos_id = f"FNO-{_PAPER_STATE['next_seq']:04d}"
+        _PAPER_STATE["next_seq"] += 1
+        ml = strat["max_loss"]
+        mp = strat["max_profit"]
+        margin = float(strat["estimated_margin"])
+        stop_loss = round(spot * 0.94, 4) if strat["bias"] == "BULLISH" else round(spot * 1.06, 4)
+        take_profit = round(spot * 1.08, 4) if strat["bias"] == "BULLISH" else round(spot * 0.92, 4)
+
+        position = {
+            "id": pos_id,
+            "timestamp": ts,
+            "broker": "PAPER",
+            "instrument_type": "FNO",
+            "fno_strategy_id": strat["id"],
+            "fno_strategy_name": strat["name"],
+            "strategy": f"F&O: {strat['name']}",
+            "ticker": ticker,
+            "symbol": f"{spec['root']} {strat['name']} ({len(legs)}L)",
+            "exchange": exch,
+            "product": product,
+            "side": "BUY" if strat["bias"] != "BEARISH" else "SELL",
+            "quantity": float(fno_payload["lots"]),
+            "lots": int(fno_payload["lots"]),
+            "lot_size": spec["lot_size"],
+            "legs": legs,
+            "expiry_days": int(fno_payload["expiry_days"]),
+            "iv_pct": float(fno_payload["iv_pct"]),
+            "risk_free_rate": float(spec["risk_free_rate"]),
+            "order_type": order_type,
+            "entry_price": round(spot, 4),
+            "entry_spot": round(spot, 4),
+            "live_price": round(spot, 4),
+            "live_spot": round(spot, 4),
+            "entry_cost": float(strat["entry_cost"]),
+            "estimated_margin": margin,
+            "max_loss": ml,
+            "max_profit": mp,
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "risk_pct": 1.0,
+            "unrealized_pnl": 0.0,
+            "unrealized_pnl_pct": 0.0,
+            "status": "OPEN (LIVE F&O PAPER)",
+        }
+        _PAPER_STATE["open_positions"].append(position)
+        ticket = dict(position)
+        ticket["status"] = f"FILLED F&O ({len(legs)} LEGS PAPER)"
+        _EXECUTION_LOG.append(ticket)
+        return ticket
+
+    if norm_broker == "ZERODHA":
+        if exch not in {"NFO", "BFO", "CDS", "MCX"}:
+            exch = "NFO" if spec.get("region") == "INDIA" else exch
+        responses: list[dict[str, Any]] = []
+        for leg in legs:
+            res = zerodha_place_order(
+                exchange=exch,
+                tradingsymbol=str(leg["symbol"]).upper(),
+                transaction_type=str(leg["side"]).upper(),
+                quantity=max(1, int(round(float(leg["qty"])))),
+                product=product,
+                order_type=order_type,
+                price=float(leg["premium"]) if order_type.upper() == "LIMIT" else None,
+            )
+            responses.append({"leg": leg["symbol"], "response": res["response"]})
+        ticket = {
+            "id": f"KFNO-{len(_EXECUTION_LOG) + 1:04d}",
+            "timestamp": ts,
+            "broker": "ZERODHA",
+            "instrument_type": "FNO",
+            "strategy": f"F&O: {strat['name']}",
+            "symbol": f"{spec['root']} {strat['name']} ({len(legs)}L)",
+            "exchange": exch,
+            "product": product,
+            "side": "BUY" if strat["bias"] != "BEARISH" else "SELL",
+            "quantity": int(fno_payload["lots"]),
+            "order_type": order_type,
+            "entry_price": round(spot, 4),
+            "stop_loss": round(spot * 0.94, 4),
+            "take_profit": round(spot * 1.08, 4),
+            "status": f"SUBMITTED ({len(legs)} LEGS)",
+            "broker_response": responses,
+        }
+        _EXECUTION_LOG.append(ticket)
+        return ticket
+
+    if norm_broker == "COINDCX":
+        raise ValueError(
+            "CoinDCX API connector is Spot-only. Use PAPER F&O SIM to test crypto Futures & Options strategies."
+        )
+
+    raise ValueError(f"Unsupported F&O broker '{broker}'. Choose PAPER or ZERODHA.")
+
+
 def _finalize_paper_close(pos: dict[str, Any], exit_price: float, exit_reason: str) -> dict[str, Any]:
-    slip_mult = 0.9998 if pos["side"] == "BUY" else 1.0002
-    fill_exit = round(float(exit_price) * slip_mult, 4)
-    entry_px = float(pos["entry_price"])
-    qty = float(pos["quantity"])
-    pnl = ((fill_exit - entry_px) * qty) if pos["side"] == "BUY" else ((entry_px - fill_exit) * qty)
-    pnl_pct = ((fill_exit / entry_px) - 1.0) * 100.0 if pos["side"] == "BUY" else (1.0 - (fill_exit / entry_px)) * 100.0
+    if pos.get("instrument_type") == "FNO":
+        pnl, pnl_pct = reprice_fno_position_pnl(pos, float(exit_price))
+        fill_exit = round(float(exit_price), 4)
+        entry_px = float(pos.get("entry_spot") or pos["entry_price"])
+        qty = float(pos.get("lots") or pos["quantity"])
+    else:
+        slip_mult = 0.9998 if pos["side"] == "BUY" else 1.0002
+        fill_exit = round(float(exit_price) * slip_mult, 4)
+        entry_px = float(pos["entry_price"])
+        qty = float(pos["quantity"])
+        pnl = ((fill_exit - entry_px) * qty) if pos["side"] == "BUY" else ((entry_px - fill_exit) * qty)
+        pnl_pct = ((fill_exit / entry_px) - 1.0) * 100.0 if pos["side"] == "BUY" else (1.0 - (fill_exit / entry_px)) * 100.0
 
     _PAPER_STATE["realized_pnl"] += pnl
     closed = {
@@ -505,6 +635,14 @@ def get_paper_portfolio(refresh_prices: bool = True, demo: bool = False) -> dict
             live_px = float(pos["live_price"])
 
         pos["live_price"] = round(live_px, 4)
+        if pos.get("instrument_type") == "FNO":
+            pos["live_spot"] = round(live_px, 4)
+            unrl, unrl_pct = reprice_fno_position_pnl(pos, live_px)
+            pos["unrealized_pnl"] = unrl
+            pos["unrealized_pnl_pct"] = unrl_pct
+            remaining.append(pos)
+            continue
+
         sl = float(pos["stop_loss"])
         tp = float(pos["take_profit"])
 

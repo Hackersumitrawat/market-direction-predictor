@@ -49,6 +49,13 @@ const state = {
   screenerFilter: "TRADE_READY",
   screenerSort: "ready",
   scanResults: null,
+  fnoData: null,
+  fnoExpiryDays: 7,
+  fnoLots: 1,
+  fnoSelectedStrategyId: null,
+  fnoBroker: "PAPER",
+  fnoDeskTicker: "^NSEI",
+  fnoDeskMarket: "INDIA",
 };
 
 const el = (id) => document.getElementById(id);
@@ -196,14 +203,26 @@ function switchSection(section, opts = {}) {
   });
 
   const isMarket = ["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(clean);
+  const isFnoDesk = clean === "FNO";
   el("home-view").classList.toggle("hidden", clean !== "HOME");
   el("signals-view").classList.toggle("hidden", clean !== "HOME" && clean !== "SIGNALS");
   el("market-workspace").classList.toggle("hidden", !isMarket);
+  if (el("fno-desk-view")) el("fno-desk-view").classList.toggle("hidden", !isFnoDesk);
   el("news-view").classList.toggle("hidden", clean !== "NEWS");
   el("broker-view").classList.toggle("hidden", clean !== "BROKER");
 
   if (el("toggle-scanner-btn")) {
     el("toggle-scanner-btn").classList.toggle("active", clean === "SIGNALS");
+  }
+
+  // Move single shared interactive F&O panel cleanly between Market Workspace & F&O Desk
+  const fnoPanel = el("market-fno-panel");
+  if (fnoPanel) {
+    if (isFnoDesk && el("fno-desk-slot")) {
+      el("fno-desk-slot").appendChild(fnoPanel);
+    } else if (isMarket && el("market-fno-slot")) {
+      el("market-fno-slot").appendChild(fnoPanel);
+    }
   }
 
   if (isMarket) {
@@ -227,8 +246,11 @@ function switchSection(section, opts = {}) {
       requestAnimationFrame(() => {
         renderActiveChartView();
         drawEquityChart();
+        if (state.fnoData) drawFnoPayoffChart(getSelectedFnoStrategy());
       });
     }
+  } else if (isFnoDesk) {
+    loadFnoStrategies(state.fnoDeskTicker, state.fnoDeskMarket, false);
   } else if (clean === "NEWS") {
     requestAnimationFrame(() => drawEarthGlobe());
   } else if (clean === "BROKER") {
@@ -494,6 +516,7 @@ function renderAnalysis(d) {
   renderFactors(d);
   renderNews(d.news);
   syncExecTicketFromAnalysis(d);
+  loadFnoStrategies(d.ticker, d.market, false);
   requestAnimationFrame(() => {
     renderActiveChartView();
     drawEquityChart();
@@ -1383,6 +1406,83 @@ function initEvents() {
     applyCalcInputs();
   });
 
+  // F&O Strategy Panel & Dedicated F&O Desk Controls
+  if (el("fno-expiry-group")) {
+    el("fno-expiry-group").addEventListener("click", (e) => {
+      if (!e.target.matches("[data-fno-exp]")) return;
+      el("fno-expiry-group").querySelectorAll("[data-fno-exp]").forEach((b) => b.classList.remove("active"));
+      e.target.classList.add("active");
+      state.fnoExpiryDays = Number(e.target.dataset.fnoExp);
+      const tk = state.activeSection === "FNO" ? state.fnoDeskTicker : state.selectedTicker;
+      const mkt = state.activeSection === "FNO" ? state.fnoDeskMarket : state.selectedMarket;
+      loadFnoStrategies(tk, mkt, false);
+    });
+  }
+
+  const updateFnoLots = (val) => {
+    const clamped = Math.max(1, Math.min(50, Math.round(Number(val) || 1)));
+    state.fnoLots = clamped;
+    if (el("fno-lots-input")) el("fno-lots-input").value = clamped;
+    const tk = state.activeSection === "FNO" ? state.fnoDeskTicker : state.selectedTicker;
+    const mkt = state.activeSection === "FNO" ? state.fnoDeskMarket : state.selectedMarket;
+    loadFnoStrategies(tk, mkt, false);
+  };
+  if (el("fno-lot-minus")) el("fno-lot-minus").addEventListener("click", () => updateFnoLots(state.fnoLots - 1));
+  if (el("fno-lot-plus")) el("fno-lot-plus").addEventListener("click", () => updateFnoLots(state.fnoLots + 1));
+  if (el("fno-lots-input")) el("fno-lots-input").addEventListener("change", (e) => updateFnoLots(e.target.value));
+  if (el("fno-refresh-btn")) {
+    el("fno-refresh-btn").addEventListener("click", () => {
+      const tk = state.activeSection === "FNO" ? state.fnoDeskTicker : state.selectedTicker;
+      const mkt = state.activeSection === "FNO" ? state.fnoDeskMarket : state.selectedMarket;
+      loadFnoStrategies(tk, mkt, true);
+    });
+  }
+
+  if (el("fno-broker-group")) {
+    el("fno-broker-group").addEventListener("click", (e) => {
+      if (!e.target.matches("[data-fno-broker]")) return;
+      el("fno-broker-group").querySelectorAll("[data-fno-broker]").forEach((b) => b.classList.remove("active"));
+      e.target.classList.add("active");
+      state.fnoBroker = e.target.dataset.fnoBroker;
+      const isLive = state.fnoBroker !== "PAPER";
+      if (el("fno-arm-wrap")) el("fno-arm-wrap").classList.toggle("hidden", !isLive);
+      if (el("fno-execute-btn")) {
+        el("fno-execute-btn").textContent = isLive ? "🚀 EXECUTE LIVE NFO ORDER" : "⚡ PAPER TRADE F&O STRATEGY";
+      }
+    });
+  }
+
+  if (el("fno-execute-btn")) {
+    el("fno-execute-btn").addEventListener("click", () => executeFnoStrategy(null));
+  }
+
+  document.querySelectorAll("[data-fno-tk]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-fno-tk]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.fnoDeskTicker = btn.dataset.fnoTk;
+      state.fnoDeskMarket = btn.dataset.fnoMkt;
+      loadFnoStrategies(state.fnoDeskTicker, state.fnoDeskMarket, false);
+    });
+  });
+
+  const payoffCanvas = el("fno-payoff-canvas");
+  if (payoffCanvas) {
+    const onMove = (clientX, target) => {
+      const strat = getSelectedFnoStrategy();
+      if (!strat || !strat.payoff_curve || !strat.payoff_curve.length) return;
+      const rect = target.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - 14) / Math.max(1, rect.width - 82)));
+      const idx = Math.min(strat.payoff_curve.length - 1, Math.round(ratio * (strat.payoff_curve.length - 1)));
+      drawFnoPayoffChart(strat, idx);
+    };
+    payoffCanvas.addEventListener("mousemove", (e) => onMove(e.clientX, e.target));
+    payoffCanvas.addEventListener("touchmove", (e) => {
+      if (e.touches[0]) onMove(e.touches[0].clientX, e.target);
+    }, { passive: true });
+    payoffCanvas.addEventListener("mouseleave", () => drawFnoPayoffChart(getSelectedFnoStrategy(), null));
+  }
+
   el("chart-source-group").addEventListener("click", (e) => {
     if (!e.target.matches("[data-chart-src]")) return;
     el("chart-source-group").querySelectorAll("[data-chart-src]").forEach((b) => b.classList.remove("active"));
@@ -2099,25 +2199,31 @@ async function loadPaperPortfolio(refresh = true) {
       ? `${p.win_pct.toFixed(1)}% (${p.closed_trades_count})`
       : `N/A (${p.closed_trades_count})`;
 
-    const tbody = el("paper-open-tbody");
     const open = p.open_positions || [];
+    if (el("mkt-paper-pill")) {
+      el("mkt-paper-pill").textContent = `PAPER EQ: ${formatNum(p.total_equity, 0)} (${formatSignedPct(p.return_pct)}) · ${open.length} OPEN`;
+    }
+
+    const tbody = el("paper-open-tbody");
     if (!open.length) {
-      tbody.innerHTML = `<tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE SUGGESTION</strong> above to test live!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" class="scanner-empty">No open paper positions. Click <strong>⚡ PAPER TRADE</strong> on any signal or F&amp;O strategy!</td></tr>`;
     } else {
       tbody.innerHTML = "";
       open.forEach((pos) => {
+        const isFno = pos.instrument_type === "FNO";
         const sideCls = pos.side === "BUY" ? "up" : "down";
         const pnlCls = pos.unrealized_pnl >= 0 ? "up-text" : "down-text";
         const dec = pos.entry_price < 10 ? 4 : 2;
+        const legsTitle = isFno && pos.legs ? pos.legs.map((l) => `${l.side} ${l.symbol}`).join(" | ") : "";
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>${escapeHtml(pos.id)}</td>
-          <td><strong>${escapeHtml(pos.symbol)}</strong></td>
+          <td title="${escapeHtml(legsTitle)}"><strong>${escapeHtml(pos.symbol)}</strong>${isFno ? ` <span class="mini-rule pass">F&amp;O</span>` : ""}</td>
           <td><span class="scanner-dir ${sideCls}">${escapeHtml(pos.side)}</span></td>
-          <td>${pos.quantity}</td>
+          <td>${isFno ? `${pos.lots} lot(s)` : pos.quantity}</td>
           <td>${formatNum(pos.entry_price, dec)}</td>
           <td>${formatNum(pos.live_price, dec)}</td>
-          <td>${formatNum(pos.stop_loss, dec)} / ${formatNum(pos.take_profit, dec)}</td>
+          <td>${isFno ? `MaxL: ${escapeHtml(String(pos.max_loss))}` : `${formatNum(pos.stop_loss, dec)} / ${formatNum(pos.take_profit, dec)}`}</td>
           <td class="${pnlCls}">${pos.unrealized_pnl >= 0 ? "+" : ""}${formatNum(pos.unrealized_pnl, 2)} (${formatSignedPct(pos.unrealized_pnl_pct)})</td>
           <td><button class="action-btn close-pos-btn" data-pos-id="${escapeHtml(pos.id)}">CLOSE @ LIVE</button></td>
         `;
@@ -2599,6 +2705,362 @@ function renderGlobalEarthDetails(data) {
     card.addEventListener("click", () => openPhotoModal(art));
     grid.appendChild(card);
   });
+}
+
+/* ================================================================
+   Futures & Options (F&O) Strategy Workbench & Interactive Payoff
+   ================================================================ */
+function getSelectedFnoStrategy() {
+  if (!state.fnoData || !state.fnoData.strategies || !state.fnoData.strategies.length) return null;
+  return (
+    state.fnoData.strategies.find((s) => s.id === state.fnoSelectedStrategyId) ||
+    state.fnoData.strategies.find((s) => s.recommended) ||
+    state.fnoData.strategies[0]
+  );
+}
+
+async function loadFnoStrategies(ticker, market = null, refresh = false) {
+  if (!ticker) return;
+  const specEl = el("fno-spec-badge");
+  if (specEl) specEl.textContent = `Computing Black-Scholes Greeks & 6 F&O strategies for ${ticker}...`;
+
+  try {
+    const params = new URLSearchParams({
+      ticker: String(ticker).trim().toUpperCase(),
+      expiry_days: String(state.fnoExpiryDays),
+      lots: String(state.fnoLots),
+      interval: state.interval,
+      strategy: state.strategy,
+      refresh: refresh ? "true" : "false",
+    });
+    if (market) params.set("market", market);
+
+    const resp = await fetch(`/api/fno/strategies?${params.toString()}`);
+    const payload = await resp.json();
+    if (!resp.ok) throw new Error(payload.detail || "F&O calculation error");
+
+    state.fnoData = payload;
+    if (
+      !state.fnoSelectedStrategyId ||
+      !payload.strategies.some((s) => s.id === state.fnoSelectedStrategyId)
+    ) {
+      state.fnoSelectedStrategyId = payload.recommended_strategy_id || payload.strategies[0]?.id;
+    }
+    renderFnoPanel(payload);
+    renderFnoComparisonTable(payload);
+  } catch (err) {
+    if (specEl) specEl.textContent = `F&O unavailable: ${err.message}`;
+  }
+}
+
+function renderFnoPanel(data) {
+  if (!data || !data.spec) return;
+  const cur = data.spec.currency || "$";
+  const spotDec = data.spot < 10 ? 4 : 2;
+  const specEl = el("fno-spec-badge");
+  if (specEl) {
+    specEl.textContent = `${data.spec.exchange} · ${data.spec.root} Spot ${cur}${formatNum(data.spot, spotDec)} · Lot ${data.spec.lot_size} × ${data.lots} = ${data.qty} · IV ${data.iv_pct}% · Exp ${data.expiry_code}`;
+  }
+
+  const tabs = el("fno-strategy-tabs");
+  if (tabs) {
+    tabs.innerHTML = "";
+    (data.strategies || []).forEach((s) => {
+      const isActive = s.id === (getSelectedFnoStrategy()?.id || "");
+      const biasCls = s.bias === "BULLISH" ? "up-text" : s.bias === "BEARISH" ? "down-text" : s.bias === "VOLATILE" ? "amber" : "cyan";
+      const mpTxt = s.max_profit === "UNLIMITED" ? "UNLIM." : `${cur}${formatNum(s.max_profit, 0)}`;
+      const mlTxt = s.max_loss === "UNLIMITED" ? "UNLIM." : `${cur}${formatNum(s.max_loss, 0)}`;
+      const btn = document.createElement("button");
+      btn.className = `fno-strat-card ${isActive ? "active" : ""} ${s.recommended ? "recommended" : ""}`;
+      btn.innerHTML = `
+        <div class="fsc-top">
+          <span class="fsc-cat">${escapeHtml(s.category)}</span>
+          ${s.recommended ? `<span class="fsc-rec">★ BEST FIT</span>` : `<span class="${biasCls}">${escapeHtml(s.bias)}</span>`}
+        </div>
+        <strong class="fsc-name">${escapeHtml(s.name)}</strong>
+        <div class="fsc-pnl">
+          <span class="up-text">MaxP: ${mpTxt}</span>
+          <span class="down-text">MaxL: ${mlTxt}</span>
+        </div>
+      `;
+      btn.addEventListener("click", () => {
+        state.fnoSelectedStrategyId = s.id;
+        renderFnoPanel(data);
+        renderFnoComparisonTable(data);
+      });
+      tabs.appendChild(btn);
+    });
+  }
+
+  const sel = getSelectedFnoStrategy();
+  if (!sel) return;
+
+  if (el("fno-active-strat-name")) {
+    el("fno-active-strat-name").textContent = `${data.spec.root} — ${sel.name} (${sel.bias})`;
+  }
+  if (el("fno-why-box")) {
+    el("fno-why-box").innerHTML = `<strong>${escapeHtml(sel.summary)}</strong><br /><span class="panel-meta">Why use: ${escapeHtml(sel.why_use)}</span>`;
+  }
+
+  if (el("fno-m-margin")) el("fno-m-margin").textContent = `${cur}${formatNum(sel.estimated_margin, 0)}`;
+  if (el("fno-m-maxp")) {
+    el("fno-m-maxp").textContent = sel.max_profit === "UNLIMITED" ? "UNLIMITED" : `${cur}${formatNum(sel.max_profit, 0)}`;
+  }
+  if (el("fno-m-maxl")) {
+    el("fno-m-maxl").textContent = sel.max_loss === "UNLIMITED" ? "UNLIMITED" : `${cur}${formatNum(sel.max_loss, 0)}`;
+  }
+  if (el("fno-m-pop")) el("fno-m-pop").textContent = `${Number(sel.pop_pct || 0).toFixed(1)}%`;
+  if (el("fno-m-be")) {
+    el("fno-m-be").textContent = (sel.breakevens || []).length
+      ? sel.breakevens.map((b) => `${cur}${formatNum(b, b < 10 ? 4 : 0)}`).join(" / ")
+      : "At Spot";
+  }
+  if (el("fno-m-rr")) el("fno-m-rr").textContent = sel.risk_reward_label;
+
+  const g = sel.net_greeks || {};
+  if (el("fno-g-delta")) el("fno-g-delta").textContent = `${g.delta >= 0 ? "+" : ""}${g.delta}`;
+  if (el("fno-g-gamma")) el("fno-g-gamma").textContent = String(g.gamma);
+  if (el("fno-g-theta")) {
+    el("fno-g-theta").textContent = `${g.theta_daily >= 0 ? "+" : ""}${cur}${formatNum(g.theta_daily, 2)}`;
+    el("fno-g-theta").className = g.theta_daily >= 0 ? "up-text" : "down-text";
+  }
+  if (el("fno-g-vega")) el("fno-g-vega").textContent = `${g.vega >= 0 ? "+" : ""}${cur}${formatNum(g.vega, 2)}`;
+
+  const legsBody = el("fno-legs-tbody");
+  if (legsBody) {
+    legsBody.innerHTML = (sel.legs || []).map((l) => {
+      const sideCls = l.side === "BUY" ? "up" : "down";
+      const dec = l.premium < 10 ? 4 : 2;
+      return `
+        <tr>
+          <td><span class="scanner-dir ${sideCls}">${escapeHtml(l.side)}</span></td>
+          <td><strong>${escapeHtml(l.symbol)}</strong></td>
+          <td>${escapeHtml(l.opt_type)}</td>
+          <td>${cur}${formatNum(l.strike, l.strike < 10 ? 4 : 0)}</td>
+          <td>${l.qty}</td>
+          <td>${cur}${formatNum(l.premium, dec)}</td>
+          <td>${l.side === "BUY" ? (l.delta >= 0 ? "+" : "") : ""}${l.delta}</td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  requestAnimationFrame(() => drawFnoPayoffChart(sel, null));
+}
+
+function renderFnoComparisonTable(data) {
+  const tbody = el("fno-compare-tbody");
+  if (!tbody || !data || !data.strategies) return;
+  const cur = data.spec?.currency || "$";
+  if (el("fno-compare-meta")) {
+    el("fno-compare-meta").textContent = `${data.spec.root} (${data.spec.exchange}) · Lot ${data.spec.lot_size} × ${data.lots} · Exp ${data.expiry_code} · IV ${data.iv_pct}%`;
+  }
+  tbody.innerHTML = "";
+  data.strategies.forEach((s) => {
+    const mp = s.max_profit === "UNLIMITED" ? "UNLIMITED" : `${cur}${formatNum(s.max_profit, 0)}`;
+    const ml = s.max_loss === "UNLIMITED" ? "UNLIMITED" : `${cur}${formatNum(s.max_loss, 0)}`;
+    const be = (s.breakevens || []).length ? s.breakevens.map((b) => `${cur}${formatNum(b, b < 10 ? 4 : 0)}`).join(" / ") : "Spot";
+    const biasCls = s.bias === "BULLISH" ? "up" : s.bias === "BEARISH" ? "down" : "";
+    const tr = document.createElement("tr");
+    tr.className = s.id === state.fnoSelectedStrategyId ? "active-row" : "";
+    tr.innerHTML = `
+      <td><strong>${escapeHtml(s.name)}</strong>${s.recommended ? ` <span class="fsc-rec">★ BEST</span>` : ""}</td>
+      <td>${escapeHtml(s.category)}</td>
+      <td><span class="scanner-dir ${biasCls}">${escapeHtml(s.bias)}</span></td>
+      <td class="amber">${cur}${formatNum(s.estimated_margin, 0)}</td>
+      <td class="up-text">${mp}</td>
+      <td class="down-text">${ml}</td>
+      <td>${be}</td>
+      <td class="cyan">${Number(s.pop_pct || 0).toFixed(1)}%</td>
+      <td class="fno-tbl-actions">
+        <button class="action-btn fno-inspect-btn">Payoff</button>
+        <button class="cmd-btn fno-quick-exec-btn">Paper</button>
+      </td>
+    `;
+    tr.querySelector(".fno-inspect-btn").addEventListener("click", () => {
+      state.fnoSelectedStrategyId = s.id;
+      renderFnoPanel(data);
+      renderFnoComparisonTable(data);
+      el("market-fno-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    tr.querySelector(".fno-quick-exec-btn").addEventListener("click", () => executeFnoStrategy(s.id));
+    tbody.appendChild(tr);
+  });
+}
+
+function drawFnoPayoffChart(strat, hoverIdx = null) {
+  const canvas = el("fno-payoff-canvas");
+  if (!canvas || !strat || !strat.payoff_curve || !strat.payoff_curve.length || !state.fnoData) return;
+  const setup = setupHiDpiCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
+
+  const curve = strat.payoff_curve;
+  const cur = state.fnoData.spec?.currency || "$";
+  const spotNow = Number(state.fnoData.spot || curve[Math.floor(curve.length / 2)].spot);
+  const pad = { top: 18, right: 66, bottom: 26, left: 14 };
+  const plotW = w - pad.left - pad.right;
+  const plotH = h - pad.top - pad.bottom;
+
+  let minY = 0;
+  let maxY = 0;
+  curve.forEach((p) => {
+    minY = Math.min(minY, p.pnl);
+    maxY = Math.max(maxY, p.pnl);
+  });
+  const spanY = Math.max(10, maxY - minY);
+  minY -= spanY * 0.14;
+  maxY += spanY * 0.14;
+
+  const minS = curve[0].spot;
+  const maxS = curve[curve.length - 1].spot;
+  const xOfSpot = (s) => pad.left + ((s - minS) / Math.max(1e-6, maxS - minS)) * plotW;
+  const yOf = (v) => pad.top + ((maxY - v) / (maxY - minY)) * plotH;
+  const yZero = yOf(0);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Subtle horizontal grid
+  ctx.strokeStyle = "#1a2534";
+  ctx.lineWidth = 1;
+  ctx.font = "10px JetBrains Mono, monospace";
+  ctx.fillStyle = "#8b9bb0";
+  for (let g = 0; g <= 4; g += 1) {
+    const val = minY + ((maxY - minY) * g) / 4;
+    const y = yOf(val);
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(w - pad.right, y);
+    ctx.stroke();
+    const lbl = `${val >= 0 ? "+" : ""}${Math.round(val)}`;
+    ctx.fillText(lbl, w - pad.right + 5, y + 3);
+  }
+
+  // Zero Breakeven Line
+  ctx.strokeStyle = "rgba(216, 178, 92, 0.70)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(pad.left, yZero);
+  ctx.lineTo(w - pad.right, yZero);
+  ctx.stroke();
+
+  // Profit / Loss Shaded Area under curve
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.left, pad.top, plotW, Math.max(0, yZero - pad.top));
+  ctx.clip();
+  ctx.fillStyle = "rgba(0, 230, 118, 0.16)";
+  ctx.beginPath();
+  ctx.moveTo(xOfSpot(curve[0].spot), yZero);
+  curve.forEach((p) => ctx.lineTo(xOfSpot(p.spot), yOf(p.pnl)));
+  ctx.lineTo(xOfSpot(curve[curve.length - 1].spot), yZero);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.left, yZero, plotW, Math.max(0, h - pad.bottom - yZero));
+  ctx.clip();
+  ctx.fillStyle = "rgba(255, 77, 109, 0.16)";
+  ctx.beginPath();
+  ctx.moveTo(xOfSpot(curve[0].spot), yZero);
+  curve.forEach((p) => ctx.lineTo(xOfSpot(p.spot), yOf(p.pnl)));
+  ctx.lineTo(xOfSpot(curve[curve.length - 1].spot), yZero);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Payoff Curve Line
+  ctx.strokeStyle = "#00d2ff";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  curve.forEach((p, i) => {
+    const x = xOfSpot(p.spot);
+    const y = yOf(p.pnl);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // Current Spot Vertical Dashed Line
+  const sx = xOfSpot(spotNow);
+  ctx.strokeStyle = "#ff9f1c";
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(sx, pad.top);
+  ctx.lineTo(sx, h - pad.bottom);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#ff9f1c";
+  ctx.fillText(`SPOT ${formatNum(spotNow, spotNow < 10 ? 4 : 0)}`, Math.max(pad.left, sx - 32), pad.top - 5);
+
+  // X Axis labels
+  ctx.fillStyle = "#8b9bb0";
+  [0, Math.floor(curve.length / 2), curve.length - 1].forEach((idx) => {
+    const pt = curve[idx];
+    ctx.fillText(`${cur}${formatNum(pt.spot, pt.spot < 10 ? 3 : 0)}`, Math.max(pad.left, xOfSpot(pt.spot) - 24), h - 8);
+  });
+
+  if (hoverIdx !== null && curve[hoverIdx]) {
+    const pt = curve[hoverIdx];
+    const hx = xOfSpot(pt.spot);
+    const hy = yOf(pt.pnl);
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, pad.top);
+    ctx.lineTo(hx, h - pad.bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = pt.pnl >= 0 ? "#00e676" : "#ff4d6d";
+    ctx.beginPath();
+    ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (el("fno-payoff-hover")) {
+      el("fno-payoff-hover").textContent =
+        `Spot ${cur}${formatNum(pt.spot, pt.spot < 10 ? 4 : 2)} (${pt.move_pct >= 0 ? "+" : ""}${pt.move_pct}%) → Expiry P&L: ${pt.pnl >= 0 ? "+" : ""}${cur}${formatNum(pt.pnl, 2)}`;
+    }
+  }
+}
+
+async function executeFnoStrategy(stratIdOverride = null) {
+  if (!state.fnoData) return;
+  const stratId = stratIdOverride || state.fnoSelectedStrategyId || state.fnoData.recommended_strategy_id;
+  const broker = stratIdOverride ? "PAPER" : state.fnoBroker;
+  const confirmLive = broker !== "PAPER" ? Boolean(el("fno-arm-live")?.checked) : false;
+
+  try {
+    const resp = await fetch("/api/fno/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        broker,
+        ticker: state.fnoData.ticker,
+        market: state.fnoData.market,
+        fno_strategy_id: stratId,
+        expiry_days: state.fnoExpiryDays,
+        lots: state.fnoLots,
+        interval: state.interval,
+        strategy: state.strategy,
+        exchange: state.fnoData.spec.exchange,
+        product: "NRML",
+        order_type: "MARKET",
+        confirm_live: confirmLive,
+      }),
+    });
+    if (resp.status === 401) {
+      el("auth-modal").classList.remove("hidden");
+      throw new Error("Terminal locked — unlock with APP_PASSWORD first.");
+    }
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.detail || "F&O execution failed");
+    setBanner(`F&O Trade Executed: ${res.ticket.id} · ${res.ticket.symbol} (${res.ticket.status})`);
+    await loadExecutions();
+    if (broker === "PAPER") await loadPaperPortfolio(false);
+  } catch (err) {
+    setBanner(`F&O execution error: ${err.message}`, true);
+  }
 }
 
 async function boot() {

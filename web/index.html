@@ -9,7 +9,7 @@
   <title>QUANT TERMINAL // India · Global · Crypto · FX · Metals</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
 </head>
@@ -73,6 +73,7 @@
       <button class="site-nav-btn" data-section="GLOBAL">🌎 Global Stocks</button>
       <button class="site-nav-btn" data-section="COMMODITIES">🪙 Commodities</button>
       <button class="site-nav-btn" data-section="FOREX">💱 Forex</button>
+      <button class="site-nav-btn" data-section="FNO">📑 F&amp;O Desk</button>
       <button class="site-nav-btn" data-section="NEWS">📰 News &amp; Globe</button>
       <button class="site-nav-btn" data-section="BROKER">💼 Paper &amp; Broker</button>
     </nav>
@@ -237,6 +238,12 @@
           <p>Live Geopolitics, Business, Indian &amp; Crypto headlines plus 3D country radar &amp; photo news.</p>
           <span class="mnc-cta">Open News &amp; Globe →</span>
         </button>
+        <button class="market-nav-card mnc-fno" data-jump-section="FNO">
+          <div class="mnc-head"><span class="market-badge">📑 F&amp;O DESK</span><span class="gold-text">INDIA &amp; GLOBAL</span></div>
+          <strong>Futures &amp; Options Strategy Desk</strong>
+          <p>Black-Scholes Greeks, Bull Call / Bear Put Spreads, Iron Condor, Straddles &amp; live Payoff Diagrams with Paper &amp; NFO execution.</p>
+          <span class="mnc-cta">Open F&amp;O Strategy Desk →</span>
+        </button>
       </div>
     </section>
 
@@ -373,6 +380,7 @@
             <span class="panel-meta" id="market-section-subtitle">Select any instrument on the left or run signals filtered to this market</span>
           </div>
           <div class="market-section-actions">
+            <span class="mkt-paper-pill" id="mkt-paper-pill">PAPER EQ: -- · 0 OPEN</span>
             <button class="action-btn" id="market-filter-signals-btn">⚡ FILTER TRADE SIGNALS FOR THIS MARKET</button>
             <button class="action-btn" id="market-to-broker-btn">💼 OPEN PAPER &amp; BROKER DESK</button>
           </div>
@@ -559,6 +567,95 @@
           </div>
         </section>
 
+        <!-- Embedded Interactive Futures & Options (F&O) Workbench (moves cleanly to #fno-desk-slot on F&O Desk tab) -->
+        <div id="market-fno-slot">
+          <section class="panel-box fno-panel" id="market-fno-panel">
+            <div class="panel-head chart-head-wrap">
+              <div>
+                <span class="panel-title">📑 FUTURES &amp; OPTIONS (F&amp;O) STRATEGY BUILDER · GREEKS · PAYOFF · EXECUTION</span>
+                <span class="panel-meta" id="fno-spec-badge">Select any Indian or Global instrument to load Black-Scholes F&amp;O strategies...</span>
+              </div>
+              <div class="fno-toolbar">
+                <div class="scanner-group" id="fno-expiry-group" title="Option Expiry Horizon">
+                  <button class="seg-btn active" data-fno-exp="7">7D Weekly</button>
+                  <button class="seg-btn" data-fno-exp="14">14D Bi-Wk</button>
+                  <button class="seg-btn" data-fno-exp="30">30D Monthly</button>
+                </div>
+                <div class="fno-lots-control" title="Number of F&O Lots">
+                  <span class="ctrl-label">LOTS</span>
+                  <button class="seg-btn" id="fno-lot-minus">−</button>
+                  <input type="number" id="fno-lots-input" value="1" min="1" max="50" step="1" />
+                  <button class="seg-btn" id="fno-lot-plus">+</button>
+                </div>
+                <button class="action-btn" id="fno-refresh-btn" title="Recompute Greeks & Payoff">↻</button>
+              </div>
+            </div>
+
+            <!-- 6 Interactive Strategy Selector Cards -->
+            <div class="fno-strategy-tabs" id="fno-strategy-tabs">
+              <div class="scanner-empty">Loading 6 F&amp;O strategies (Futures, Long Option, Spread, Iron Condor, Straddle, Covered Call)...</div>
+            </div>
+
+            <!-- Split Workbench: Payoff Diagram + Details/Legs/Execution -->
+            <div class="fno-workbench-grid">
+              <div class="fno-payoff-col">
+                <div class="fno-payoff-head">
+                  <strong id="fno-active-strat-name">--</strong>
+                  <span class="panel-meta" id="fno-payoff-hover">Hover or touch payoff chart for expiry P&amp;L at any Spot price</span>
+                </div>
+                <div class="fno-payoff-wrap">
+                  <canvas id="fno-payoff-canvas"></canvas>
+                </div>
+                <div class="fno-why-box" id="fno-why-box">--</div>
+              </div>
+
+              <div class="fno-details-col">
+                <div class="fno-metrics-grid">
+                  <div class="fno-metric-cell"><span>EST. MARGIN / COST</span><strong class="amber" id="fno-m-margin">--</strong></div>
+                  <div class="fno-metric-cell"><span>MAX PROFIT</span><strong class="up-text" id="fno-m-maxp">--</strong></div>
+                  <div class="fno-metric-cell"><span>MAX LOSS</span><strong class="down-text" id="fno-m-maxl">--</strong></div>
+                  <div class="fno-metric-cell"><span>PROB. OF PROFIT</span><strong class="cyan" id="fno-m-pop">--</strong></div>
+                  <div class="fno-metric-cell"><span>BREAKEVEN(S)</span><strong id="fno-m-be">--</strong></div>
+                  <div class="fno-metric-cell"><span>RISK : REWARD</span><strong class="gold-text" id="fno-m-rr">--</strong></div>
+                </div>
+
+                <div class="fno-greeks-bar" id="fno-greeks-bar">
+                  <span>Δ DELTA: <strong id="fno-g-delta">--</strong></span>
+                  <span>Γ GAMMA: <strong id="fno-g-gamma">--</strong></span>
+                  <span>Θ THETA/DAY: <strong id="fno-g-theta">--</strong></span>
+                  <span>ν VEGA: <strong id="fno-g-vega">--</strong></span>
+                </div>
+
+                <div class="exec-log-wrap">
+                  <table class="scanner-table signals-table">
+                    <thead>
+                      <tr>
+                        <th>Action</th>
+                        <th>Contract Symbol</th>
+                        <th>Type</th>
+                        <th>Strike</th>
+                        <th>Qty</th>
+                        <th>Price</th>
+                        <th>Δ</th>
+                      </tr>
+                    </thead>
+                    <tbody id="fno-legs-tbody"></tbody>
+                  </table>
+                </div>
+
+                <div class="fno-exec-bar">
+                  <div class="scanner-group" id="fno-broker-group">
+                    <button class="seg-btn active" data-fno-broker="PAPER">PAPER F&amp;O SIM</button>
+                    <button class="seg-btn" data-fno-broker="ZERODHA">ZERODHA NFO (LIVE)</button>
+                  </div>
+                  <label class="arm-check hidden" id="fno-arm-wrap"><input type="checkbox" id="fno-arm-live" /> ARM LIVE NFO ORDERS</label>
+                  <button class="cmd-btn" id="fno-execute-btn">⚡ PAPER TRADE F&amp;O STRATEGY</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
         <!-- Reason to Trade Checklist + Trade Signal Log -->
         <section class="bottom-grid">
           <div class="panel-box">
@@ -621,6 +718,85 @@
         </section>
       </main>
     </div>
+
+    <!-- VIEW 3B: DEDICATED FUTURES & OPTIONS (F&O) DESK -->
+    <section class="section-view hidden" id="fno-desk-view">
+      <div class="panel-box fno-desk-header">
+        <div class="panel-head chart-head-wrap">
+          <div>
+            <span class="hero-live-eyebrow gold-eyebrow">📑 DERIVATIVES &amp; OPTIONS STUDIO</span>
+            <h2 class="classic-heading">Indian &amp; Global Futures &amp; Options Strategy Desk</h2>
+            <p class="home-subtitle" style="margin-top:4px;">
+              Pick any NSE/NFO index or stock, US mega-cap, Commodity, or Crypto pair to inspect all 6 strategies side-by-side, simulate Black-Scholes Greeks &amp; expiry payoffs, and execute live-tracked Paper or Zerodha NFO trades.
+            </p>
+          </div>
+        </div>
+        <div class="fno-desk-pickers">
+          <div class="fno-picker-group">
+            <span class="ctrl-label">🇮🇳 INDIAN F&amp;O (NFO / BFO)</span>
+            <div class="fno-underlyings-row" id="fno-india-pickers">
+              <button class="seg-btn active" data-fno-tk="^NSEI" data-fno-mkt="INDIA">NIFTY 50</button>
+              <button class="seg-btn" data-fno-tk="^NSEBANK" data-fno-mkt="INDIA">BANKNIFTY</button>
+              <button class="seg-btn" data-fno-tk="^BSESN" data-fno-mkt="INDIA">SENSEX</button>
+              <button class="seg-btn" data-fno-tk="RELIANCE.NS" data-fno-mkt="INDIA">RELIANCE</button>
+              <button class="seg-btn" data-fno-tk="TCS.NS" data-fno-mkt="INDIA">TCS</button>
+              <button class="seg-btn" data-fno-tk="HDFCBANK.NS" data-fno-mkt="INDIA">HDFCBANK</button>
+              <button class="seg-btn" data-fno-tk="INFY.NS" data-fno-mkt="INDIA">INFY</button>
+              <button class="seg-btn" data-fno-tk="ICICIBANK.NS" data-fno-mkt="INDIA">ICICIBANK</button>
+              <button class="seg-btn" data-fno-tk="SBIN.NS" data-fno-mkt="INDIA">SBIN</button>
+              <button class="seg-btn" data-fno-tk="HAL.NS" data-fno-mkt="INDIA">HAL</button>
+              <button class="seg-btn" data-fno-tk="SUZLON.NS" data-fno-mkt="INDIA">SUZLON</button>
+            </div>
+          </div>
+          <div class="fno-picker-group">
+            <span class="ctrl-label">🌎 GLOBAL, COMMODITIES &amp; CRYPTO F&amp;O</span>
+            <div class="fno-underlyings-row" id="fno-global-pickers">
+              <button class="seg-btn" data-fno-tk="^GSPC" data-fno-mkt="GLOBAL">S&amp;P 500</button>
+              <button class="seg-btn" data-fno-tk="^IXIC" data-fno-mkt="GLOBAL">NASDAQ</button>
+              <button class="seg-btn" data-fno-tk="NVDA" data-fno-mkt="GLOBAL">NVDA</button>
+              <button class="seg-btn" data-fno-tk="AAPL" data-fno-mkt="GLOBAL">AAPL</button>
+              <button class="seg-btn" data-fno-tk="TSLA" data-fno-mkt="GLOBAL">TSLA</button>
+              <button class="seg-btn" data-fno-tk="MSFT" data-fno-mkt="GLOBAL">MSFT</button>
+              <button class="seg-btn" data-fno-tk="GC=F" data-fno-mkt="METALS">GOLD (GC=F)</button>
+              <button class="seg-btn" data-fno-tk="CL=F" data-fno-mkt="METALS">CRUDE (CL=F)</button>
+              <button class="seg-btn" data-fno-tk="BTC-USD" data-fno-mkt="CRYPTO">BTC</button>
+              <button class="seg-btn" data-fno-tk="ETH-USD" data-fno-mkt="CRYPTO">ETH</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Shared interactive F&O panel mounts right here when on F&O Desk -->
+      <div id="fno-desk-slot"></div>
+
+      <!-- 6-Strategy Side-by-Side Comparison Matrix -->
+      <div class="panel-box">
+        <div class="panel-head">
+          <span class="panel-title">SIDE-BY-SIDE F&amp;O STRATEGY COMPARISON</span>
+          <span class="panel-meta" id="fno-compare-meta">Comparing Margin, Max Profit, Max Loss, Breakeven &amp; POP %</span>
+        </div>
+        <div class="exec-log-wrap">
+          <table class="scanner-table signals-table">
+            <thead>
+              <tr>
+                <th>Strategy</th>
+                <th>Category</th>
+                <th>Bias</th>
+                <th>Margin / Cost</th>
+                <th>Max Profit</th>
+                <th>Max Loss</th>
+                <th>Breakeven(s)</th>
+                <th>POP %</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="fno-compare-tbody">
+              <tr><td colspan="9" class="scanner-empty">Select an Indian or Global underlying above to compare F&amp;O strategies.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
 
     <!-- VIEW 4: NEWS & GLOBAL EARTH RADAR -->
     <section class="section-view hidden" id="news-view">

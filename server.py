@@ -20,6 +20,7 @@ import yfinance as yf
 from brokers import (
     close_paper_position,
     coindcx_get_balances,
+    execute_fno_order,
     execute_quant_order,
     fetch_coindcx_candles,
     get_broker_status,
@@ -29,6 +30,7 @@ from brokers import (
     update_broker_credentials,
     zerodha_fetch_nfo_contracts,
 )
+from fno_engine import build_fno_strategies
 from predictor import default_period_for_interval, fetch_recent_quote, normalize_interval
 from quant_engine import (
     TERMINAL_MARKETS,
@@ -652,6 +654,83 @@ def execute_order(req: ExecuteOrderRequest, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Broker execution failed: {exc}") from exc
+
+
+class ExecuteFnoRequest(BaseModel):
+    broker: str = Field(default="PAPER")
+    ticker: str
+    market: str | None = None
+    fno_strategy_id: str
+    expiry_days: int = Field(default=7, ge=1, le=90)
+    lots: int = Field(default=1, ge=1, le=50)
+    interval: str = Field(default="1d")
+    strategy: str = Field(default="CRYPTO_TREND_PRO")
+    exchange: str | None = None
+    product: str = Field(default="NRML")
+    order_type: str = Field(default="MARKET")
+    confirm_live: bool = False
+    demo: bool = False
+
+
+@app.get("/api/fno/strategies")
+def fno_strategies(
+    ticker: str = Query(..., min_length=1, max_length=24),
+    market: str | None = Query(default=None),
+    expiry_days: int = Query(default=7, ge=1, le=90),
+    lots: int = Query(default=1, ge=1, le=50),
+    interval: str = Query(default="1d"),
+    strategy: str = Query(default="CRYPTO_TREND_PRO"),
+    refresh: bool = Query(default=False),
+    demo: bool = Query(default=False),
+) -> dict[str, Any]:
+    clean_ticker = ticker.strip().upper()
+    try:
+        analysis = _get_or_analyze(
+            ticker=clean_ticker,
+            market=market,
+            horizon=1,
+            interval=interval,
+            strategy=strategy,
+            fast_mode=True,
+            refresh=refresh,
+            demo=demo,
+        )
+        return build_fno_strategies(analysis, expiry_days=expiry_days, lots=lots)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"F&O calculation failed for {clean_ticker}: {exc}") from exc
+
+
+@app.post("/api/fno/execute")
+def fno_execute(req: ExecuteFnoRequest, request: Request) -> dict[str, Any]:
+    is_live = req.broker.strip().upper() != "PAPER"
+    _require_terminal_auth(request, is_live_broker=is_live)
+    try:
+        analysis = _get_or_analyze(
+            ticker=req.ticker.strip().upper(),
+            market=req.market,
+            horizon=1,
+            interval=req.interval,
+            strategy=req.strategy,
+            fast_mode=True,
+            demo=req.demo,
+        )
+        fno_payload = build_fno_strategies(analysis, expiry_days=req.expiry_days, lots=req.lots)
+        ticket = execute_fno_order(
+            broker=req.broker,
+            fno_payload=fno_payload,
+            fno_strategy_id=req.fno_strategy_id,
+            exchange=req.exchange,
+            product=req.product,
+            order_type=req.order_type,
+            confirm_live=req.confirm_live,
+        )
+        return {"ok": True, "ticket": ticket}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"F&O execution failed: {exc}") from exc
 
 
 @app.get("/api/executions")

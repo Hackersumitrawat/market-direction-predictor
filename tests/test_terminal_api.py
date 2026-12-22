@@ -245,3 +245,77 @@ def test_app_password_and_cloud_broker_safety(monkeypatch) -> None:
     # Logout re-locks session
     client.post("/api/auth/logout")
     assert client.get("/api/paper/portfolio?refresh=false&demo=true").status_code == 401
+
+
+def test_fno_strategies_indian_global_and_paper_execution() -> None:
+    client = TestClient(app)
+
+    # 1. Indian F&O (NIFTY 50, NFO, Lot 75, 2 Lots)
+    in_resp = client.get("/api/fno/strategies?ticker=^NSEI&market=INDIA&expiry_days=7&lots=2&demo=true")
+    assert in_resp.status_code == 200
+    in_data = in_resp.json()
+    assert in_data["spec"]["exchange"] == "NFO"
+    assert in_data["spec"]["lot_size"] == 75
+    assert in_data["qty"] == 150
+    assert len(in_data["strategies"]) == 6
+    assert sum(1 for s in in_data["strategies"] if s["recommended"]) == 1
+    for s in in_data["strategies"]:
+        assert len(s["payoff_curve"]) == 41
+        assert "delta" in s["net_greeks"]
+        assert "theta_daily" in s["net_greeks"]
+
+    # 2. Global F&O (NVDA, CBOE / CME, Lot 100)
+    gl_resp = client.get("/api/fno/strategies?ticker=NVDA&market=GLOBAL&expiry_days=30&lots=1&demo=true")
+    assert gl_resp.status_code == 200
+    gl_data = gl_resp.json()
+    assert gl_data["spec"]["exchange"] == "CBOE / CME"
+    assert gl_data["spec"]["lot_size"] == 100
+    assert len(gl_data["strategies"]) == 6
+
+    # 3. Live Zerodha NFO without confirm_live=True must reject (400)
+    blocked = client.post("/api/fno/execute", json={
+        "broker": "ZERODHA",
+        "ticker": "^NSEI",
+        "market": "INDIA",
+        "fno_strategy_id": "IRON_CONDOR",
+        "expiry_days": 7,
+        "lots": 1,
+        "confirm_live": False,
+        "demo": True,
+    })
+    assert blocked.status_code == 400
+
+    # 4. Paper F&O execution & MTM portfolio + close
+    client.post("/api/paper/reset", json={"starting_capital": 500000.0})
+    ex_in = client.post("/api/fno/execute", json={
+        "broker": "PAPER",
+        "ticker": "^NSEI",
+        "market": "INDIA",
+        "fno_strategy_id": "IRON_CONDOR",
+        "expiry_days": 7,
+        "lots": 1,
+        "demo": True,
+    })
+    assert ex_in.status_code == 200
+    t_in = ex_in.json()["ticket"]
+    assert t_in["instrument_type"] == "FNO"
+    assert len(t_in["legs"]) == 4
+
+    ex_gl = client.post("/api/fno/execute", json={
+        "broker": "PAPER",
+        "ticker": "NVDA",
+        "market": "GLOBAL",
+        "fno_strategy_id": "VERTICAL_DEBIT_SPREAD",
+        "expiry_days": 30,
+        "lots": 1,
+        "demo": True,
+    })
+    assert ex_gl.status_code == 200
+
+    port = client.get("/api/paper/portfolio?refresh=true&demo=true").json()
+    assert len(port["open_positions"]) == 2
+    assert isinstance(port["unrealized_pnl"], (int, float))
+
+    closed = client.post("/api/paper/close", json={"position_id": t_in["id"], "demo": True})
+    assert closed.status_code == 200
+    assert len(closed.json()["portfolio"]["open_positions"]) == 1
