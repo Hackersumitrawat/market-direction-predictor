@@ -22,6 +22,7 @@ from predictor import (
     build_features,
     default_period_for_interval,
     fetch_ohlcv,
+    fetch_recent_quote,
     generate_synthetic_ohlcv,
     normalize_interval,
 )
@@ -692,15 +693,9 @@ def fetch_global_earth_pulse(country_id: str = "INDIA", demo: bool = False) -> d
                 "status": _classify_boom_status(chg),
             }
         try:
-            hist = yf.download(reg["index_ticker"], period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
-            close = hist["Close"]
-            if hasattr(close, "columns"):
-                close = close.iloc[:, 0]
-            close = close.dropna()
-            if len(close) >= 2:
-                last_px = float(close.iloc[-1])
-                prev_px = float(close.iloc[-2])
-                chg = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+            quote_data = fetch_recent_quote(reg["index_ticker"])
+            if quote_data is not None:
+                last_px, chg = quote_data
                 return {
                     **reg,
                     "price": round(last_px, 2),

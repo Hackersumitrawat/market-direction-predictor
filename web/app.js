@@ -237,7 +237,13 @@ function switchSection(section, opts = {}) {
   }
 
   if ((clean === "HOME" || clean === "SIGNALS") && !state.scanResults) {
-    runTradeScreener(false, false);
+    if (clean === "HOME") {
+      setTimeout(() => {
+        if (!state.scanResults) runTradeScreener(false, false);
+      }, 250);
+    } else {
+      runTradeScreener(false, false);
+    }
   }
 }
 
@@ -2622,7 +2628,6 @@ async function boot() {
   loadExecutions();
   loadPaperPortfolio(false);
   switchSection("HOME", { skipLoad: true });
-  selectInstrument("^NSEI", "INDIA");
 }
 
 boot();

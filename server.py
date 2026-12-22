@@ -29,7 +29,7 @@ from brokers import (
     update_broker_credentials,
     zerodha_fetch_nfo_contracts,
 )
-from predictor import default_period_for_interval, normalize_interval
+from predictor import default_period_for_interval, fetch_recent_quote, normalize_interval
 from quant_engine import (
     TERMINAL_MARKETS,
     _infer_market_and_name,
@@ -496,18 +496,10 @@ def scan_markets(
 def _fetch_strip_item(item: tuple[str, str, str]) -> dict[str, Any] | None:
     ticker, label, market = item
     try:
-        hist = yf.download(ticker, period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
-        if hist is None or hist.empty:
+        quote_data = fetch_recent_quote(ticker)
+        if quote_data is None:
             return None
-        close = hist["Close"]
-        if hasattr(close, "columns"):
-            close = close.iloc[:, 0]
-        close = close.dropna()
-        if len(close) < 2:
-            return None
-        last_px = float(close.iloc[-1])
-        prev_px = float(close.iloc[-2])
-        chg_pct = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+        last_px, chg_pct = quote_data
         return {
             "ticker": ticker,
             "label": label,
@@ -538,7 +530,10 @@ def ticker_strip(demo: bool = Query(default=False)) -> dict[str, Any]:
 
     if fetched:
         _STRIP_CACHE = (now, fetched)
-    return {"items": fetched}
+        return {"items": fetched}
+    if _STRIP_CACHE is not None:
+        return {"items": _STRIP_CACHE[1]}
+    return {"items": []}
 
 
 class BrokerCredsRequest(BaseModel):

@@ -15,8 +15,12 @@ import argparse
 from dataclasses import dataclass
 import json
 import math
+import threading
+import time
 from typing import Iterable
+from urllib.parse import quote
 
+import httpx
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier, VotingClassifier
@@ -150,26 +154,184 @@ def normalize_ohlcv(df: pd.DataFrame, min_bars: int = 100) -> pd.DataFrame:
     return clean
 
 
+_YF_LOCK = threading.Lock()
+_OHLCV_CACHE: dict[tuple[str, str, str], tuple[float, pd.DataFrame]] = {}
+_QUOTE_CACHE: dict[str, tuple[float, float, float]] = {}
+_QUOTE_TTL_SEC = 45.0
+_YAHOO_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Accept": "application/json",
+}
+
+
+def _fetch_yahoo_chart_v8(ticker: str, period: str, interval: str) -> pd.DataFrame:
+    """Thread-safe direct Yahoo Finance v8 Chart REST fetch (no global yfinance state)."""
+    sym = quote(ticker.strip(), safe="")
+    params = {"range": period, "interval": interval, "includePrePost": "false"}
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{sym}"
+        try:
+            resp = httpx.get(url, params=params, headers=_YAHOO_HEADERS, timeout=12.0)
+            if resp.status_code != 200:
+                continue
+            payload = resp.json()
+            results = payload.get("chart", {}).get("result") or []
+            if not results:
+                continue
+            res0 = results[0]
+            timestamps = res0.get("timestamp") or []
+            quotes = (res0.get("indicators", {}).get("quote") or [{}])[0]
+            if not timestamps or not quotes:
+                continue
+            idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(None)
+            df = pd.DataFrame(
+                {
+                    "Open": quotes.get("open"),
+                    "High": quotes.get("high"),
+                    "Low": quotes.get("low"),
+                    "Close": quotes.get("close"),
+                    "Volume": quotes.get("volume"),
+                },
+                index=idx,
+            )
+            for col in ("Open", "High", "Low", "Close", "Volume"):
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            if not df.empty:
+                return df
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+
+def _parse_quote_from_v8(ticker: str) -> tuple[float, float] | None:
+    sym = quote(ticker.strip(), safe="")
+    params = {"range": "5d", "interval": "1d", "includePrePost": "false"}
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{sym}"
+        try:
+            resp = httpx.get(url, params=params, headers=_YAHOO_HEADERS, timeout=10.0)
+            if resp.status_code != 200:
+                continue
+            results = resp.json().get("chart", {}).get("result") or []
+            if not results:
+                continue
+            res0 = results[0]
+            meta = res0.get("meta") or {}
+            closes_raw = ((res0.get("indicators", {}).get("quote") or [{}])[0]).get("close") or []
+            closes = [float(c) for c in closes_raw if c is not None and math.isfinite(float(c))]
+            if len(closes) >= 2:
+                last_px, prev_px = closes[-1], closes[-2]
+            else:
+                rmp = meta.get("regularMarketPrice")
+                cpc = meta.get("chartPreviousClose") or meta.get("previousClose")
+                if rmp is None:
+                    continue
+                last_px = float(rmp)
+                prev_px = float(cpc) if cpc else last_px
+            chg_pct = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+            return last_px, chg_pct
+        except Exception:
+            continue
+    return None
+
+
+def fetch_recent_quote(ticker: str) -> tuple[float, float] | None:
+    """Thread-safe latest (price, daily_change_pct) fetcher with cache & stale fallback."""
+    key = ticker.strip().upper()
+    now = time.time()
+    stale: tuple[float, float] | None = None
+    with _YF_LOCK:
+        cached = _QUOTE_CACHE.get(key)
+        if cached is not None:
+            ts, px, chg = cached
+            if (now - ts) < _QUOTE_TTL_SEC:
+                return px, chg
+            stale = (px, chg)
+
+    result = _parse_quote_from_v8(key)
+    if result is None:
+        try:
+            hist = yf.Ticker(key).history(period="5d", interval="1d", auto_adjust=True)
+            if hist is not None and not hist.empty and "Close" in hist.columns:
+                close = pd.to_numeric(hist["Close"], errors="coerce").dropna()
+                if len(close) >= 2:
+                    last_px, prev_px = float(close.iloc[-1]), float(close.iloc[-2])
+                    chg_pct = ((last_px / prev_px) - 1.0) * 100.0 if prev_px > 0 else 0.0
+                    result = (last_px, chg_pct)
+        except Exception:
+            result = None
+
+    if result is not None:
+        with _YF_LOCK:
+            _QUOTE_CACHE[key] = (now, result[0], result[1])
+        return result
+    return stale
+
+
 def fetch_ohlcv(ticker: str, period: str | None = None, interval: str = "1d") -> pd.DataFrame:
-    """Download daily or intraday OHLCV history for a ticker using yfinance."""
+    """Thread-safe OHLCV fetcher using Yahoo Chart v8 REST API + yfinance Ticker.history fallback."""
     norm_interval = normalize_interval(interval)
     default_period, yf_interval = SUPPORTED_INTERVALS[norm_interval]
     effective_period = default_period if (not period or (norm_interval != "1d" and period == "5y")) else period
+    cache_key = (ticker.strip().upper(), effective_period, norm_interval)
+    ttl = 30.0 if norm_interval in {"1m", "3m", "5m", "15m", "1h"} else 180.0
+    now = time.time()
 
-    raw = yf.download(
-        ticker,
-        period=effective_period,
-        interval=yf_interval,
-        auto_adjust=True,
-        progress=False,
-        threads=False,
-    )
-    if norm_interval == "3m":
-        # Normalize first with lower bar threshold, then resample 1m -> 3m.
-        one_min = normalize_ohlcv(raw, min_bars=240)
-        resampled = _resample_ohlcv(one_min, "3min")
-        return normalize_ohlcv(resampled, min_bars=100)
-    return normalize_ohlcv(raw, min_bars=100)
+    stale_df: pd.DataFrame | None = None
+    with _YF_LOCK:
+        cached = _OHLCV_CACHE.get(cache_key)
+        if cached is not None:
+            ts, cached_df = cached
+            if (now - ts) < ttl:
+                return cached_df.copy()
+            stale_df = cached_df
+
+    def _try_normalize(raw_df: pd.DataFrame) -> pd.DataFrame | None:
+        if raw_df is None or raw_df.empty:
+            return None
+        try:
+            if norm_interval == "3m":
+                one_min = normalize_ohlcv(raw_df, min_bars=240)
+                resampled = _resample_ohlcv(one_min, "3min")
+                return normalize_ohlcv(resampled, min_bars=100)
+            return normalize_ohlcv(raw_df, min_bars=100)
+        except ValueError:
+            return None
+
+    clean: pd.DataFrame | None = None
+
+    # 1. Direct Yahoo Chart v8 REST (100% thread-safe, zero crumb/shared-state conflicts)
+    clean = _try_normalize(_fetch_yahoo_chart_v8(ticker, effective_period, yf_interval))
+
+    # 2. Fallback: yf.Ticker.history() with 1 brief retry
+    if clean is None:
+        for attempt in range(2):
+            try:
+                hist = yf.Ticker(ticker).history(period=effective_period, interval=yf_interval, auto_adjust=True)
+                clean = _try_normalize(hist)
+                if clean is not None:
+                    break
+            except Exception:
+                pass
+            if attempt == 0:
+                time.sleep(0.4)
+
+    # 3. Intraday wider-range fallback when short lookback returns too few bars
+    if clean is None and norm_interval in {"1m", "3m", "5m", "15m"}:
+        wider = "5d" if norm_interval in {"1m", "3m"} else "1mo"
+        if wider != effective_period:
+            clean = _try_normalize(_fetch_yahoo_chart_v8(ticker, wider, yf_interval))
+
+    if clean is not None:
+        with _YF_LOCK:
+            _OHLCV_CACHE[cache_key] = (now, clean)
+        return clean.copy()
+
+    if stale_df is not None:
+        return stale_df.copy()
+
+    raise ValueError(f"Received empty OHLCV DataFrame for {ticker} ({norm_interval}).")
 
 
 def generate_synthetic_ohlcv(

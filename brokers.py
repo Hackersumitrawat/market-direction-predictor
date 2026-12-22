@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pandas as pd
-import yfinance as yf
+from predictor import fetch_recent_quote
 
 
 COINDCX_PUBLIC_BASE = "https://public.coindcx.com"
@@ -434,18 +434,10 @@ def _fetch_live_quote(ticker: str, fallback_price: float, demo: bool = False) ->
     if demo:
         return fallback_price
     try:
-        hist = yf.download(ticker, period="1d", interval="1m", auto_adjust=True, progress=False, threads=False)
-        if hist is None or hist.empty:
-            hist = yf.download(ticker, period="5d", interval="1d", auto_adjust=True, progress=False, threads=False)
-        if hist is None or hist.empty:
-            return fallback_price
-        close = hist["Close"]
-        if hasattr(close, "columns"):
-            close = close.iloc[:, 0]
-        close = close.dropna()
-        if close.empty:
-            return fallback_price
-        return float(close.iloc[-1])
+        quote_data = fetch_recent_quote(ticker)
+        if quote_data is not None:
+            return float(quote_data[0])
+        return fallback_price
     except Exception:
         return fallback_price
 
