@@ -319,3 +319,51 @@ def test_fno_strategies_indian_global_and_paper_execution() -> None:
     closed = client.post("/api/paper/close", json={"position_id": t_in["id"], "demo": True})
     assert closed.status_code == 200
     assert len(closed.json()["portfolio"]["open_positions"]) == 1
+
+
+def test_auto_best_option_chain_and_breakeven_lock() -> None:
+    from brokers import _PAPER_STATE, get_paper_portfolio
+
+    client = TestClient(app)
+
+    # 1. AUTO_BEST selects top-ranked strategy from 4 candidates
+    auto_res = analyze_ticker("BTC-USD", market="CRYPTO", period="5y", strategy="AUTO_BEST", demo=True)
+    assert auto_res["requested_strategy"] == "AUTO_BEST"
+    assert auto_res["auto_selected"] is True
+    cmp_rows = auto_res["strategy_comparison"]
+    assert len(cmp_rows) == 4
+    assert auto_res["strategy"] == cmp_rows[0]["strategy"]
+    assert cmp_rows[0]["selected"] is True
+
+    # 2. Low-price / intraday F&O call keeps strictly distinct Iron Condor strikes & 7-strike Option Chain
+    wld_resp = client.get("/api/fno/strategies?ticker=WLD-USD&market=CRYPTO&interval=5m&expiry_days=7&lots=1&demo=true")
+    assert wld_resp.status_code == 200
+    wld_data = wld_resp.json()
+    assert len(wld_data["option_chain"]) == 7
+    assert any(r["is_atm"] for r in wld_data["option_chain"])
+    ic = next(s for s in wld_data["strategies"] if s["id"] == "IRON_CONDOR")
+    strikes = sorted(leg["strike"] for leg in ic["legs"])
+    assert len(set(strikes)) == 4
+    assert strikes[0] > 0
+
+    # 3. Paper Trade Auto-Breakeven lock activates at >= +0.85R
+    client.post("/api/paper/reset", json={"starting_capital": 100000.0})
+    ex = client.post("/api/execute", json={
+        "broker": "PAPER",
+        "ticker": "AAPL",
+        "side": "BUY",
+        "quantity": 10,
+        "strategy": "AUTO_BEST",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 110.0,
+        "risk_pct": 1.0,
+        "demo": True,
+    })
+    assert ex.status_code == 200
+    pos = _PAPER_STATE["open_positions"][0]
+    pos["live_price"] = 105.0  # +1.0R (> +0.85R)
+    port = get_paper_portfolio(refresh_prices=False, demo=True)
+    updated = port["open_positions"][0]
+    assert updated["breakeven_locked"] is True
+    assert updated["stop_loss"] > updated["entry_price"]

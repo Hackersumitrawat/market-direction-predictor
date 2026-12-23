@@ -310,6 +310,7 @@ def execute_quant_order(
     order_type: str = "MARKET",
     coindcx_quote: str = "USDT",
     confirm_live: bool = False,
+    demo: bool = False,
 ) -> dict[str, Any]:
     """Route a quant trade signal to Paper mode (default) or live CoinDCX / Zerodha Kite."""
     norm_broker = broker.strip().upper()
@@ -325,15 +326,31 @@ def execute_quant_order(
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     if norm_broker == "PAPER":
-        # Simulate realistic 2 bps fill slippage so paper mode behaves like live execution.
+        # Re-anchor to real live quote so stale chart prices cannot instantly trigger Stop Loss!
+        sl_dist = abs(float(entry_price) - float(stop_loss))
+        tp_dist = abs(float(take_profit) - float(entry_price))
+        base_px = float(entry_price)
+        if not demo:
+            live_px = _fetch_live_quote(ticker.strip().upper(), base_px, demo=False)
+            if live_px > 0 and abs(live_px - base_px) / max(1e-9, base_px) <= 0.20:
+                base_px = live_px
+
         slip_mult = 1.0002 if norm_side == "BUY" else 0.9998
-        fill_price = round(float(entry_price) * slip_mult, 4)
+        fill_price = round(base_px * slip_mult, 4)
+        if norm_side == "BUY":
+            adj_sl = round(max(0.0001, fill_price - sl_dist), 4) if sl_dist > 0 else float(stop_loss)
+            adj_tp = round(fill_price + tp_dist, 4) if tp_dist > 0 else float(take_profit)
+        else:
+            adj_sl = round(fill_price + sl_dist, 4) if sl_dist > 0 else float(stop_loss)
+            adj_tp = round(max(0.0001, fill_price - tp_dist), 4) if tp_dist > 0 else float(take_profit)
+
         pos_id = f"SIM-{_PAPER_STATE['next_seq']:04d}"
         _PAPER_STATE["next_seq"] += 1
 
         position = {
             "id": pos_id,
             "timestamp": ts,
+            "opened_ts": time.time(),
             "broker": "PAPER",
             "strategy": strategy_name,
             "ticker": ticker.strip().upper(),
@@ -345,8 +362,10 @@ def execute_quant_order(
             "order_type": order_type,
             "entry_price": fill_price,
             "live_price": fill_price,
-            "stop_loss": float(stop_loss),
-            "take_profit": float(take_profit),
+            "stop_loss": adj_sl,
+            "initial_stop_loss": adj_sl,
+            "breakeven_locked": False,
+            "take_profit": adj_tp,
             "risk_pct": float(risk_pct),
             "unrealized_pnl": 0.0,
             "unrealized_pnl_pct": 0.0,
@@ -643,18 +662,34 @@ def get_paper_portfolio(refresh_prices: bool = True, demo: bool = False) -> dict
             remaining.append(pos)
             continue
 
+        entry_px = float(pos["entry_price"])
+        init_sl = float(pos.get("initial_stop_loss", pos["stop_loss"]))
+        init_risk = abs(entry_px - init_sl)
+        # Auto-Breakeven trailing stop once trade moves >= +0.85R in favor
+        if init_risk > 0 and not pos.get("breakeven_locked", False):
+            if pos["side"] == "BUY" and live_px >= entry_px + 0.85 * init_risk:
+                pos["stop_loss"] = round(entry_px * 1.0005, 4)
+                pos["breakeven_locked"] = True
+                pos["status"] = "OPEN (BE LOCKED)"
+            elif pos["side"] == "SELL" and live_px <= entry_px - 0.85 * init_risk:
+                pos["stop_loss"] = round(entry_px * 0.9995, 4)
+                pos["breakeven_locked"] = True
+                pos["status"] = "OPEN (BE LOCKED)"
+
         sl = float(pos["stop_loss"])
         tp = float(pos["take_profit"])
+        age_sec = time.time() - float(pos.get("opened_ts", 0.0))
+        sl_armed = demo or age_sec >= 20.0
 
         hit_reason: str | None = None
         if pos["side"] == "BUY":
-            if live_px <= sl:
-                hit_reason = "AUTO SL HIT"
+            if sl_armed and live_px <= sl:
+                hit_reason = "BE STOP HIT" if pos.get("breakeven_locked") else "AUTO SL HIT"
             elif live_px >= tp:
                 hit_reason = "AUTO TP HIT"
         else:
-            if live_px >= sl:
-                hit_reason = "AUTO SL HIT"
+            if sl_armed and live_px >= sl:
+                hit_reason = "BE STOP HIT" if pos.get("breakeven_locked") else "AUTO SL HIT"
             elif live_px <= tp:
                 hit_reason = "AUTO TP HIT"
 
@@ -662,7 +697,6 @@ def get_paper_portfolio(refresh_prices: bool = True, demo: bool = False) -> dict
             newly_closed.append(_finalize_paper_close(pos, live_px, hit_reason))
             continue
 
-        entry_px = float(pos["entry_price"])
         qty = float(pos["quantity"])
         unrl = ((live_px - entry_px) * qty) if pos["side"] == "BUY" else ((entry_px - live_px) * qty)
         unrl_pct = ((live_px / entry_px) - 1.0) * 100.0 if pos["side"] == "BUY" else (1.0 - (live_px / entry_px)) * 100.0

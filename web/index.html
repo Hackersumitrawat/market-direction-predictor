@@ -121,7 +121,7 @@
           </div>
           <div class="home-stat-card stat-amber">
             <span>ACTIVE QUANT STRATEGY</span>
-            <strong class="amber" id="home-stat-strategy">CRYPTO_TREND_PRO</strong>
+            <strong class="amber" id="home-stat-strategy">AUTO_BEST (ADAPTIVE)</strong>
             <small id="home-stat-timeframe">1D · 5Y Lookback</small>
           </div>
           <div class="home-stat-card stat-purple">
@@ -257,7 +257,8 @@
           </div>
           <div class="scanner-controls">
             <select class="scanner-select" id="screener-strategy-select" aria-label="Screener Quant Strategy">
-              <option value="CRYPTO_TREND_PRO" selected>Strategy: Crypto &amp; Equity Trend Pro (Donchian + Chandelier ATR)</option>
+              <option value="AUTO_BEST" selected>★ Strategy: Auto-Best Profitable (Tests All 4 &amp; Picks Winner)</option>
+              <option value="CRYPTO_TREND_PRO">Strategy: Crypto &amp; Equity Trend Pro (Donchian + Chandelier ATR)</option>
               <option value="CONFLUENCE_TREND_MOMENTUM">Strategy: SuperTrend + Dual-EMA Momentum</option>
               <option value="MEAN_REVERSION_VWAP_RSI">Strategy: Mean Reversion (VWAP + Bollinger + RSI)</option>
               <option value="BREAKOUT_VOLATILITY_SQUEEZE">Strategy: Volatility Squeeze + Volume Breakout</option>
@@ -407,7 +408,8 @@
             <div class="kpi-label">QUANT STRATEGY &amp; TRADE EXECUTION ENGINE</div>
             <div class="strategy-select-row">
               <select class="scanner-select" id="strategy-select" aria-label="Quant Trading Strategy">
-                <option value="CRYPTO_TREND_PRO" selected>Strategy: Crypto &amp; Equity Trend Pro (Donchian + Chandelier ATR + Vol Target)</option>
+                <option value="AUTO_BEST" selected>★ Strategy: Auto-Best Profitable (Tests All 4 &amp; Picks Winner)</option>
+                <option value="CRYPTO_TREND_PRO">Strategy: Crypto &amp; Equity Trend Pro (Donchian + Chandelier ATR + Vol Target)</option>
                 <option value="CONFLUENCE_TREND_MOMENTUM">Strategy: SuperTrend + Dual-EMA Momentum</option>
                 <option value="MEAN_REVERSION_VWAP_RSI">Strategy: Mean Reversion (VWAP + Bollinger + RSI)</option>
                 <option value="BREAKOUT_VOLATILITY_SQUEEZE">Strategy: Volatility Squeeze + Volume Breakout</option>
@@ -439,6 +441,9 @@
           </div>
           <div class="tp-pnl-strip" id="tp-pnl-strip">
             <span>Calculated Qty &amp; P&amp;L will appear once analysis loads.</span>
+          </div>
+          <div class="strategy-compare-bar" id="strategy-compare-bar">
+            <span class="panel-meta">Comparing all 4 strategies to auto-select the most profitable winner...</span>
           </div>
         </section>
 
@@ -576,6 +581,10 @@
                 <span class="panel-meta" id="fno-spec-badge">Select any Indian or Global instrument to load Black-Scholes F&amp;O strategies...</span>
               </div>
               <div class="fno-toolbar">
+                <div class="scanner-group" id="fno-view-tabs" title="Switch Payoff Workbench vs Live Option Chain">
+                  <button class="seg-btn active" data-fno-view="workbench">📊 Payoff &amp; Legs</button>
+                  <button class="seg-btn" data-fno-view="chain">📋 Option Chain</button>
+                </div>
                 <div class="scanner-group" id="fno-expiry-group" title="Option Expiry Horizon">
                   <button class="seg-btn active" data-fno-exp="7">7D Weekly</button>
                   <button class="seg-btn" data-fno-exp="14">14D Bi-Wk</button>
@@ -597,7 +606,7 @@
             </div>
 
             <!-- Split Workbench: Payoff Diagram + Details/Legs/Execution -->
-            <div class="fno-workbench-grid">
+            <div class="fno-workbench-grid" id="fno-workbench-grid">
               <div class="fno-payoff-col">
                 <div class="fno-payoff-head">
                   <strong id="fno-active-strat-name">--</strong>
@@ -651,6 +660,36 @@
                   <label class="arm-check hidden" id="fno-arm-wrap"><input type="checkbox" id="fno-arm-live" /> ARM LIVE NFO ORDERS</label>
                   <button class="cmd-btn" id="fno-execute-btn">⚡ PAPER TRADE F&amp;O STRATEGY</button>
                 </div>
+                <div class="fno-exec-feedback" id="fno-exec-feedback"></div>
+              </div>
+            </div>
+
+            <!-- Live 7-Strike Option Chain (CE / PE) -->
+            <div class="fno-chain-wrap hidden" id="fno-chain-view">
+              <div class="exec-log-wrap">
+                <table class="scanner-table signals-table fno-chain-table">
+                  <thead>
+                    <tr>
+                      <th colspan="4" class="up-text" style="text-align:center;">CALL OPTIONS (CE)</th>
+                      <th style="text-align:center;">STRIKE</th>
+                      <th colspan="4" class="down-text" style="text-align:center;">PUT OPTIONS (PE)</th>
+                    </tr>
+                    <tr>
+                      <th>Action</th>
+                      <th>Θ/day</th>
+                      <th>Δ</th>
+                      <th>Price</th>
+                      <th style="text-align:center;">ATM</th>
+                      <th>Price</th>
+                      <th>Δ</th>
+                      <th>Θ/day</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fno-chain-tbody">
+                    <tr><td colspan="9" class="scanner-empty">Loading live Option Chain...</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>
@@ -1053,6 +1092,7 @@
     </div>
   </div>
 
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

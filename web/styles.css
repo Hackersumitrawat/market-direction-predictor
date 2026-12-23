@@ -3024,3 +3024,153 @@ body::after {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ================================================================
+   Toast Notifications, Auto-Best Strategy Bar & Live Option Chain
+   ================================================================ */
+.toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 12000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: rgba(10, 16, 26, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--gold-border);
+  border-left: 3px solid var(--up);
+  border-radius: 4px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  color: var(--text-main);
+  animation: toastIn 0.2s ease-out;
+}
+
+.toast-item.toast-error {
+  border-left-color: var(--down);
+}
+
+.toast-item.toast-out {
+  opacity: 0;
+  transform: translateX(18px);
+  transition: all 0.2s ease;
+}
+
+.toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-body strong {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-main);
+}
+
+.toast-body span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.toast-action {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  padding: 4px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px;
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.strategy-compare-bar {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding: 7px 10px;
+  background: rgba(8, 12, 20, 0.85);
+  border: 1px solid var(--gold-border);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cmp-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-right: 4px;
+}
+
+.strat-cmp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-main);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.strat-cmp-chip:hover {
+  border-color: var(--gold);
+}
+
+.strat-cmp-chip.selected {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+}
+
+.strat-cmp-chip.good {
+  border-color: rgba(0, 230, 118, 0.35);
+}
+
+.fno-chain-wrap {
+  padding: 10px 12px 12px;
+}
+
+.fno-chain-table .fno-atm-row {
+  background: rgba(216, 178, 92, 0.10);
+}
+
+.fno-exec-feedback {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  min-height: 15px;
+}

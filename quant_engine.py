@@ -957,11 +957,16 @@ def _simulate_oos_trade_markers(
     return trades[-25:]
 
 
-QUANT_STRATEGIES = {
+CONCRETE_STRATEGIES: tuple[str, ...] = (
     "CRYPTO_TREND_PRO",
     "CONFLUENCE_TREND_MOMENTUM",
     "MEAN_REVERSION_VWAP_RSI",
     "BREAKOUT_VOLATILITY_SQUEEZE",
+)
+
+QUANT_STRATEGIES = {
+    "AUTO_BEST",
+    *CONCRETE_STRATEGIES,
 }
 
 
@@ -1361,22 +1366,50 @@ def _build_trade_plan(
     capital: float,
     conf_threshold: float,
     risk_pct: float = 1.0,
-    strategy: str = "CRYPTO_TREND_PRO",
+    strategy: str = "AUTO_BEST",
     strategy_stats: dict[str, Any] | None = None,
     is_crypto: bool = False,
+    interval: str = "1d",
+    auto_selected: bool = False,
+    strategy_comparison: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate institutional quant strategy rules + ATR/Quarter-Kelly risk management."""
+    """Evaluate institutional quant strategy rules + anti-noise ATR/Quarter-Kelly risk management."""
     norm_strat = strategy.strip().upper()
-    if norm_strat not in QUANT_STRATEGIES:
+    if norm_strat not in CONCRETE_STRATEGIES:
         norm_strat = "CRYPTO_TREND_PRO"
-    is_buy = direction == "UP"
-    sl_mult = 2.5 if is_crypto else 1.8
-    tp1_mult = sl_mult * 2.0
-    tp2_mult = sl_mult * 3.5
+
+    stats = strategy_stats or {}
+    strat_trades = int(stats.get("strategy_trades", 0) or 0)
+    strat_win = stats.get("strategy_win_pct")
+    strat_payoff = float(stats.get("payoff_ratio", 0.0) or 0.0)
+    strat_pf = float(stats.get("profit_factor", 1.0) or 1.0)
+    strat_ls_ret = float(stats.get("ls_cum_ret_pct", 0.0) or 0.0)
+    strat_lf_ret = float(stats.get("lf_cum_ret_pct", 0.0) or 0.0)
+    active_pos = str(stats.get("active_position", "FLAT")).upper()
+
+    # Align trade side to the winning strategy's active position (prevents counter-trend coin flips)
+    if active_pos == "LONG":
+        is_buy = True
+    elif active_pos == "SHORT":
+        is_buy = False
+    else:
+        is_buy = direction == "UP"
+
+    # Realistic anti-noise Stop Loss & achievable TP1/TP2 based on timeframe
+    is_intraday = interval in {"1m", "3m", "5m", "15m", "1h"}
     atr_step = max(float(factors["atr14"]) * math.sqrt(max(1, horizon)), last_close * 0.002)
-    sl_dist = sl_mult * atr_step
-    tp1_dist = tp1_mult * atr_step
-    tp2_dist = tp2_mult * atr_step
+    if is_intraday:
+        sl_mult = 2.4
+        min_sl_pct = 0.0065 if is_crypto else 0.0035
+        sl_dist = max(sl_mult * atr_step, last_close * min_sl_pct)
+        tp1_dist = sl_dist * 1.35
+        tp2_dist = sl_dist * 2.5
+    else:
+        sl_mult = 2.5 if is_crypto else 1.8
+        min_sl_pct = 0.015 if is_crypto else 0.008
+        sl_dist = max(sl_mult * atr_step, last_close * min_sl_pct)
+        tp1_dist = sl_dist * 1.5
+        tp2_dist = sl_dist * 2.8
 
     if is_buy:
         stop_loss = max(0.0001, last_close - sl_dist)
@@ -1393,13 +1426,6 @@ def _build_trade_plan(
     raw_units = risk_amount / risk_per_unit
 
     # Quarter-Kelly sizing check based on strategy expectancy & payoff ratio
-    stats = strategy_stats or {}
-    strat_trades = int(stats.get("strategy_trades", 0) or 0)
-    strat_win = stats.get("strategy_win_pct")
-    strat_payoff = float(stats.get("payoff_ratio", 0.0) or 0.0)
-    strat_pf = float(stats.get("profit_factor", 1.0) or 1.0)
-    active_pos = str(stats.get("active_position", "FLAT")).upper()
-
     if strat_trades >= 3 and strat_win is not None and strat_payoff > 0:
         win_prob = float(strat_win) / 100.0
         kelly_rr = max(0.5, strat_payoff)
@@ -1463,9 +1489,10 @@ def _build_trade_plan(
 
     # 2. Strategy Net Expectancy & Profit Factor
     if strat_trades >= 3:
-        c2_pass = strat_pf >= 1.02
+        net_pos = (strat_ls_ret > 0.0) or (strat_lf_ret > 0.0)
+        c2_pass = (strat_pf >= 1.08) and net_pos
         c2_status = "PASS" if c2_pass else "FAIL"
-        c2_detail = f"Net Profit Factor {strat_pf:.2f} across {strat_trades} closed trades (Payoff R:R {strat_payoff:.2f}x)."
+        c2_detail = f"Net PF {strat_pf:.2f} | L/S {strat_ls_ret:+.1f}% | Spot {strat_lf_ret:+.1f}% across {strat_trades} trades (needs PF ≥ 1.08 & positive return)."
     else:
         c2_pass = True
         c2_status = "WARN"
@@ -1513,8 +1540,9 @@ def _build_trade_plan(
     })
 
     passed = sum(1 for c in checks if c["status"] == "PASS")
-    hard_ok = c2_pass and c4_pass and c5_pass and (not news_conflict) and (c1_pass or c3_pass)
+    hard_ok = c1_pass and c2_pass and c4_pass and c5_pass and (not news_conflict)
 
+    auto_note = f" [AUTO-SELECTED: {norm_strat}]" if auto_selected else ""
     if hard_ok and passed >= 4:
         decision = "TAKE BUY" if is_buy else "TAKE SELL SHORT"
         spot_note = (
@@ -1522,22 +1550,26 @@ def _build_trade_plan(
             if (is_crypto and not is_buy)
             else ""
         )
-        headline = f"{decision} ({passed}/6 checks passed) — Risk capped at {safe_risk_pct:.2f}% with {rr1:.1f}R–{tp2_dist/sl_dist:.1f}R ATR targets.{spot_note}"
+        headline = f"{decision}{auto_note} ({passed}/6 checks passed) — Risk capped at {safe_risk_pct:.2f}% with {rr1:.2f}R–{tp2_dist/sl_dist:.2f}R anti-noise targets.{spot_note}"
     else:
         decision = "NO TRADE (WAIT)"
         failed_rules = [c["rule"] for c in checks if c["status"] == "FAIL"]
         why = ", ".join(failed_rules) if failed_rules else "insufficient confluence"
-        headline = f"NO TRADE ({passed}/6 passed) — Stand aside due to: {why}."
+        tip = " Try 1D timeframe or pick a Trade-Ready asset from the Screener." if not c2_pass else ""
+        headline = f"NO TRADE{auto_note} ({passed}/6 passed) — Stand aside due to: {why}.{tip}"
 
     trailing_rule = (
-        "Chandelier 2.6× ATR trailing stop + 10-bar Donchian / EMA(20/50) exit; move Stop Loss to Breakeven at +1.0R."
+        "Auto-Breakeven Stop at +0.85R; Chandelier 2.6× ATR trailing stop + 10-bar Donchian / EMA(20/50) exit."
         if norm_strat == "CRYPTO_TREND_PRO"
-        else "Move Stop Loss to Breakeven at +1.0R; trail remaining size by 1.5× ATR(14)."
+        else "Auto-Breakeven Stop at +0.85R; trail remaining size by 1.5× ATR(14)."
     )
 
     return {
         "decision": decision,
         "strategy": norm_strat,
+        "selected_strategy": norm_strat,
+        "requested_strategy": "AUTO_BEST" if auto_selected else norm_strat,
+        "auto_selected": auto_selected,
         "side": "BUY" if is_buy else "SHORT",
         "score": f"{passed}/6",
         "passed_checks": passed,
@@ -1572,7 +1604,7 @@ def analyze_ticker(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
-    strategy: str = "CRYPTO_TREND_PRO",
+    strategy: str = "AUTO_BEST",
     conf_threshold: float = 0.55,
     fast_mode: bool = False,
     demo: bool = False,
@@ -1672,16 +1704,66 @@ def analyze_ticker(
     down_win_pct = float(accuracy_score(y_true_arr[down_mask], y_pred_arr[down_mask]) * 100.0) if np.any(down_mask) else None
     baseline_up_pct = float(np.mean(y_true_arr == 1) * 100.0)
 
-    bt = _run_strategy_backtest(
-        ohlcv=ohlcv,
-        oos_ts_list=oos_ts_list,
-        oos_p_up=np.asarray(oos_p_up, dtype=float),
-        strategy=strategy,
-        round_trip_cost=round_trip_cost,
-        interval=norm_interval,
-        is_24x7=is_24x7,
-        is_crypto=is_crypto,
-    )
+    oos_p_up_arr = np.asarray(oos_p_up, dtype=float)
+    bt_by_strategy: dict[str, dict[str, Any]] = {}
+    strategy_comparison: list[dict[str, Any]] = []
+    for cand in CONCRETE_STRATEGIES:
+        cand_bt = _run_strategy_backtest(
+            ohlcv=ohlcv,
+            oos_ts_list=oos_ts_list,
+            oos_p_up=oos_p_up_arr,
+            strategy=cand,
+            round_trip_cost=round_trip_cost,
+            interval=norm_interval,
+            is_24x7=is_24x7,
+            is_crypto=is_crypto,
+        )
+        bt_by_strategy[cand] = cand_bt
+        pf = float(cand_bt["profit_factor"])
+        sharpe = float(cand_bt["sharpe_ratio"])
+        ls_ret = float(cand_bt["ls_cum_ret_pct"])
+        lf_ret = float(cand_bt["lf_cum_ret_pct"])
+        max_dd = float(cand_bt["max_drawdown_pct"])
+        tr_cnt = int(cand_bt["strategy_trades"])
+        score = (
+            (pf - 1.0) * 45.0
+            + sharpe * 14.0
+            + float(np.clip(ls_ret, -40.0, 120.0)) * 0.22
+            + float(np.clip(lf_ret, -40.0, 120.0)) * 0.12
+            - abs(max_dd) * 0.25
+        )
+        if tr_cnt < 3:
+            score -= 25.0
+        if pf < 1.05 or (ls_ret <= 0.0 and lf_ret <= 0.0):
+            score -= 30.0
+        strategy_comparison.append({
+            "strategy": cand,
+            "score": round(score, 2),
+            "profit_factor": pf,
+            "sharpe_ratio": sharpe,
+            "ls_cum_ret_pct": ls_ret,
+            "lf_cum_ret_pct": lf_ret,
+            "max_drawdown_pct": max_dd,
+            "strategy_trades": tr_cnt,
+            "strategy_win_pct": cand_bt["strategy_win_pct"],
+            "payoff_ratio": cand_bt["payoff_ratio"],
+            "active_position": cand_bt["active_position"],
+            "profitable": bool(tr_cnt >= 3 and pf >= 1.08 and (ls_ret > 0.0 or lf_ret > 0.0)),
+        })
+
+    strategy_comparison.sort(key=lambda row: row["score"], reverse=True)
+    req_strat = (strategy or "AUTO_BEST").strip().upper()
+    if req_strat == "AUTO_BEST" or req_strat not in bt_by_strategy:
+        resolved_strategy = strategy_comparison[0]["strategy"]
+        auto_selected = req_strat == "AUTO_BEST"
+    else:
+        resolved_strategy = req_strat
+        auto_selected = False
+
+    for row in strategy_comparison:
+        row["selected"] = row["strategy"] == resolved_strategy
+
+    bt = bt_by_strategy[resolved_strategy]
 
     final_clf = build_ensemble(random_state=random_state)
     final_clf.fit(X, y)
@@ -1734,9 +1816,12 @@ def analyze_ticker(
         capital=acct_capital,
         conf_threshold=conf_threshold,
         risk_pct=risk_pct,
-        strategy=strategy,
+        strategy=resolved_strategy,
         strategy_stats=bt,
         is_crypto=is_crypto,
+        interval=norm_interval,
+        auto_selected=auto_selected,
+        strategy_comparison=strategy_comparison,
     )
 
     if direction == "UP" and news["condition"] == "BULLISH":
@@ -1800,6 +1885,9 @@ def analyze_ticker(
         "zerodha_exchange": z_exch if resolved_market == "INDIA" else "",
         "zerodha_symbol_hint": z_sym if resolved_market == "INDIA" else "",
         "strategy": trade_plan["strategy"],
+        "requested_strategy": trade_plan["requested_strategy"],
+        "auto_selected": trade_plan["auto_selected"],
+        "strategy_comparison": strategy_comparison,
         "as_of_date": as_of_date,
         "last_close": round(last_close, 4),
         "daily_change_pct": round(daily_change_pct, 2),

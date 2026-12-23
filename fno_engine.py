@@ -86,9 +86,13 @@ def _auto_strike_step(spot: float) -> float:
         return 5.0
     if spot >= 10:
         return 1.0
-    if spot >= 1:
+    if spot >= 2:
         return 0.25
-    return 0.05
+    if spot >= 0.3:
+        return 0.02
+    if spot >= 0.05:
+        return 0.005
+    return max(0.0001, round(spot * 0.05, 5))
 
 
 def _expiry_code(expiry_days: int) -> str:
@@ -451,12 +455,19 @@ def build_fno_strategies(
     else:
         rec_id = "COVERED_CALL_HEDGE"
 
-    atm = _round_strike(spot, step)
-    wing_dist = max(step, atr * math.sqrt(safe_days) * 0.85)
-    otm_c1 = _round_strike(atm + max(step, wing_dist * 0.65), step)
-    otm_c2 = _round_strike(otm_c1 + max(step, wing_dist * 0.7), step)
-    otm_p1 = _round_strike(max(step, atm - max(step, wing_dist * 0.65)), step)
-    otm_p2 = _round_strike(max(step * 0.5, otm_p1 - max(step, wing_dist * 0.7)), step)
+    atm = max(step, _round_strike(spot, step))
+    # Always compute expected move from annualized volatility & expiry DTE (never intraday candle ATR)
+    exp_move = max(step, spot * sigma * math.sqrt(safe_days / 365.0))
+    otm_c1 = max(atm + step, _round_strike(atm + exp_move * 0.70, step))
+    otm_c2 = max(otm_c1 + step, _round_strike(otm_c1 + exp_move * 0.75, step))
+    raw_p1 = _round_strike(atm - exp_move * 0.70, step)
+    otm_p1 = min(atm - step, max(step * 0.5, raw_p1))
+    if otm_p1 <= 0 or otm_p1 >= atm:
+        otm_p1 = max(step * 0.25, round(atm - step, 5))
+    raw_p2 = _round_strike(otm_p1 - exp_move * 0.75, step)
+    otm_p2 = min(otm_p1 - step * 0.5, max(step * 0.1, raw_p2))
+    if otm_p2 <= 0 or otm_p2 >= otm_p1:
+        otm_p2 = max(0.0001, round(otm_p1 * 0.8, 5))
 
     def _opt_leg(side: str, opt_type: str, strike: float) -> dict[str, Any]:
         g = bs_option_greeks(spot, strike, t_years, rate, sigma, opt_type)
@@ -464,7 +475,7 @@ def build_fno_strategies(
         return {
             "side": side,
             "opt_type": opt_type,
-            "strike": strike,
+            "strike": round(strike, 4 if spot < 10 else 2),
             "symbol": f"{root}{exp_tag}{strike_str}{opt_type}",
             "qty": qty,
             "lot_size": lot_size,
@@ -582,6 +593,34 @@ def build_fno_strategies(
     if not any(s["recommended"] for s in strategies):
         strategies[0]["recommended"] = True
 
+    # Build 7-strike live Option Chain around ATM
+    option_chain: list[dict[str, Any]] = []
+    for k_off in range(-3, 4):
+        st = round(atm + k_off * step, 4 if spot < 10 else 2)
+        if st <= 0:
+            continue
+        strike_str = f"{int(st)}" if st >= 1 and st == int(st) else f"{st:g}"
+        cg = bs_option_greeks(spot, st, t_years, rate, sigma, "CE")
+        pg = bs_option_greeks(spot, st, t_years, rate, sigma, "PE")
+        option_chain.append({
+            "strike": st,
+            "is_atm": k_off == 0,
+            "call": {
+                "symbol": f"{root}{exp_tag}{strike_str}CE",
+                "price": cg["price"],
+                "delta": cg["delta"],
+                "theta": cg["theta_daily"],
+                "vega": cg["vega"],
+            },
+            "put": {
+                "symbol": f"{root}{exp_tag}{strike_str}PE",
+                "price": pg["price"],
+                "delta": pg["delta"],
+                "theta": pg["theta_daily"],
+                "vega": pg["vega"],
+            },
+        })
+
     return {
         "ticker": ticker,
         "name": analysis.get("name", ticker),
@@ -597,6 +636,7 @@ def build_fno_strategies(
         "quant_direction": pred.get("direction", "UP"),
         "quant_decision": decision,
         "recommended_strategy_id": rec_id,
+        "option_chain": option_chain,
         "strategies": strategies,
     }
 

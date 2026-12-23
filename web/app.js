@@ -15,7 +15,7 @@ const state = {
   interval: "1d",
   horizon: 1,
   period: "5y",
-  strategy: "CRYPTO_TREND_PRO",
+  strategy: "AUTO_BEST",
   chartSource: "quant",
   tvKey: "",
   chartFullscreen: false,
@@ -42,7 +42,7 @@ const state = {
   isFetchingAnalysis: false,
   lastChartSyncAt: "",
   newsSector: "ALL",
-  newsCountdown: 10,
+  newsCountdown: 45,
   sectorNews: null,
   data: null,
   screenerMarket: "ALL",
@@ -53,6 +53,8 @@ const state = {
   fnoExpiryDays: 7,
   fnoLots: 1,
   fnoSelectedStrategyId: null,
+  fnoView: "workbench",
+  fnoReqId: 0,
   fnoBroker: "PAPER",
   fnoDeskTicker: "^NSEI",
   fnoDeskMarket: "INDIA",
@@ -248,9 +250,15 @@ function switchSection(section, opts = {}) {
         drawEquityChart();
         if (state.fnoData) drawFnoPayoffChart(getSelectedFnoStrategy());
       });
+      setTimeout(() => {
+        if (state.fnoData && state.fnoView === "workbench") drawFnoPayoffChart(getSelectedFnoStrategy());
+      }, 65);
     }
   } else if (isFnoDesk) {
     loadFnoStrategies(state.fnoDeskTicker, state.fnoDeskMarket, false);
+    setTimeout(() => {
+      if (state.fnoData && state.fnoView === "workbench") drawFnoPayoffChart(getSelectedFnoStrategy());
+    }, 65);
   } else if (clean === "NEWS") {
     requestAnimationFrame(() => drawEarthGlobe());
   } else if (clean === "BROKER") {
@@ -267,6 +275,34 @@ function switchSection(section, opts = {}) {
       runTradeScreener(false, false);
     }
   }
+}
+
+function showToast(title, detail = "", type = "success", actionLabel = null, actionFn = null) {
+  const stack = el("toast-stack");
+  if (!stack) return;
+  const item = document.createElement("div");
+  item.className = `toast-item toast-${type}`;
+  item.innerHTML = `
+    <div class="toast-body">
+      <strong>${escapeHtml(title)}</strong>
+      ${detail ? `<span>${escapeHtml(detail)}</span>` : ""}
+    </div>
+    ${actionLabel ? `<button class="toast-action">${escapeHtml(actionLabel)}</button>` : ""}
+    <button class="toast-close" aria-label="Dismiss">✕</button>
+  `;
+  const remove = () => {
+    item.classList.add("toast-out");
+    setTimeout(() => item.remove(), 220);
+  };
+  item.querySelector(".toast-close").addEventListener("click", remove);
+  if (actionLabel && actionFn) {
+    item.querySelector(".toast-action").addEventListener("click", () => {
+      actionFn();
+      remove();
+    });
+  }
+  stack.appendChild(item);
+  setTimeout(remove, 6000);
 }
 
 function currencyPrefix(market, ticker) {
@@ -507,6 +543,7 @@ function renderAnalysis(d) {
   stratRetEl.className = `big-metric ${bt.strategy_cum_ret_pct >= 0 ? "up-text" : "down-text"}`;
   const lfPct = bt.long_flat_cum_ret_pct != null ? formatSignedPct(bt.long_flat_cum_ret_pct, 1) : "--";
   el("bh-ret-pct").textContent = `${formatSignedPct(bt.buy_hold_cum_ret_pct, 1)} | Spot ${lfPct}`;
+  renderStrategyComparisonBar(d.strategy_comparison || [], d.auto_selected);
   el("bt-sharpe").textContent = bt.sharpe_ratio.toFixed(2);
   el("bt-pf").textContent = bt.profit_factor.toFixed(2);
   el("bt-dd").textContent = `${bt.max_drawdown_pct.toFixed(1)}%`;
@@ -1140,15 +1177,20 @@ function attachChartInteractions() {
         drawPriceChart();
         drawEquityChart();
       }
+      if (state.fnoData && state.fnoView === "workbench") {
+        drawFnoPayoffChart(getSelectedFnoStrategy());
+      }
       if (state.earthData) {
         drawEarthGlobe();
       }
     });
     const qWrap = el("quant-chart-wrap");
     const eqWrap = el("equity-canvas")?.parentElement;
+    const fnoWrap = el("fno-payoff-canvas")?.parentElement;
     const earthWrap = el("earth-canvas")?.parentElement;
     if (qWrap) ro.observe(qWrap);
     if (eqWrap) ro.observe(eqWrap);
+    if (fnoWrap) ro.observe(fnoWrap);
     if (earthWrap) ro.observe(earthWrap);
   }
 }
@@ -1407,6 +1449,21 @@ function initEvents() {
   });
 
   // F&O Strategy Panel & Dedicated F&O Desk Controls
+  if (el("fno-view-tabs")) {
+    el("fno-view-tabs").addEventListener("click", (e) => {
+      if (!e.target.matches("[data-fno-view]")) return;
+      state.fnoView = e.target.dataset.fnoView;
+      el("fno-view-tabs").querySelectorAll("[data-fno-view]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.fnoView === state.fnoView);
+      });
+      if (el("fno-workbench-grid")) el("fno-workbench-grid").classList.toggle("hidden", state.fnoView !== "workbench");
+      if (el("fno-chain-view")) el("fno-chain-view").classList.toggle("hidden", state.fnoView !== "chain");
+      if (state.fnoView === "workbench" && state.fnoData) {
+        requestAnimationFrame(() => drawFnoPayoffChart(getSelectedFnoStrategy()));
+      }
+    });
+  }
+
   if (el("fno-expiry-group")) {
     el("fno-expiry-group").addEventListener("click", (e) => {
       if (!e.target.matches("[data-fno-exp]")) return;
@@ -1665,10 +1722,18 @@ async function paperTradeSignalCard(row, pm) {
     setBanner(
       `Paper Trade Opened: ${res.ticket.side} ${res.ticket.quantity} ${res.ticket.symbol} @ ${px}${res.ticket.entry_price} (SL ${px}${res.ticket.stop_loss} | TP1 ${px}${res.ticket.take_profit})`,
     );
+    showToast(
+      `Paper ${res.ticket.side} Opened`,
+      `${res.ticket.quantity} ${res.ticket.symbol} @ ${px}${res.ticket.entry_price} (SL ${px}${res.ticket.stop_loss} · TP ${px}${res.ticket.take_profit})`,
+      "success",
+      "View Portfolio →",
+      () => switchSection("BROKER"),
+    );
     await loadExecutions();
     await loadPaperPortfolio(false);
   } catch (err) {
     setBanner(`Paper trade error: ${err.message}`, true);
+    showToast("Paper Trade Failed", err.message, "error");
   }
 }
 
@@ -1914,7 +1979,7 @@ function renderSectorNews(data) {
 function tickLiveNews() {
   state.newsCountdown -= 1;
   if (state.newsCountdown <= 0) {
-    state.newsCountdown = 10;
+    state.newsCountdown = state.activeSection === "NEWS" ? 15 : 45;
     loadSectorNews(true);
   }
   const stamp = state.sectorNews ? state.sectorNews.updated_at : "syncing...";
@@ -2121,10 +2186,12 @@ async function submitQuantOrder() {
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "Order failed");
     setBanner(`Order ${res.ticket.id} (${res.ticket.broker} ${res.ticket.side} ${res.ticket.symbol}) -> ${res.ticket.status}`);
+    showToast(`Order ${res.ticket.id}`, `${res.ticket.broker} ${res.ticket.side} ${res.ticket.symbol} · ${res.ticket.status}`, "success");
     await loadExecutions();
     if (body.broker === "PAPER") await loadPaperPortfolio(false);
   } catch (err) {
     setBanner(`Execution error: ${err.message}`, true);
+    showToast("Order Failed", err.message, "error");
   }
 }
 
@@ -2173,10 +2240,18 @@ async function quickPaperSuggestion() {
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "Paper trade failed");
     setBanner(`Live Paper Position Opened: ${res.ticket.side} ${res.ticket.quantity} ${res.ticket.symbol} @ ${res.ticket.entry_price} (SL ${res.ticket.stop_loss} | TP ${res.ticket.take_profit})`);
+    showToast(
+      `Paper ${res.ticket.side} Opened`,
+      `${res.ticket.quantity} ${res.ticket.symbol} @ ${res.ticket.entry_price} (SL ${res.ticket.stop_loss} · TP ${res.ticket.take_profit})`,
+      "success",
+      "View Portfolio →",
+      () => switchSection("BROKER"),
+    );
     await loadExecutions();
     await loadPaperPortfolio(false);
   } catch (err) {
     setBanner(`Paper trade error: ${err.message}`, true);
+    showToast("Paper Trade Failed", err.message, "error");
   }
 }
 
@@ -2215,10 +2290,11 @@ async function loadPaperPortfolio(refresh = true) {
         const pnlCls = pos.unrealized_pnl >= 0 ? "up-text" : "down-text";
         const dec = pos.entry_price < 10 ? 4 : 2;
         const legsTitle = isFno && pos.legs ? pos.legs.map((l) => `${l.side} ${l.symbol}`).join(" | ") : "";
+        const beTag = !isFno && pos.breakeven_locked ? ` <span class="mini-rule pass">BE LOCKED</span>` : "";
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>${escapeHtml(pos.id)}</td>
-          <td title="${escapeHtml(legsTitle)}"><strong>${escapeHtml(pos.symbol)}</strong>${isFno ? ` <span class="mini-rule pass">F&amp;O</span>` : ""}</td>
+          <td title="${escapeHtml(legsTitle)}"><strong>${escapeHtml(pos.symbol)}</strong>${isFno ? ` <span class="mini-rule pass">F&amp;O</span>` : ""}${beTag}</td>
           <td><span class="scanner-dir ${sideCls}">${escapeHtml(pos.side)}</span></td>
           <td>${isFno ? `${pos.lots} lot(s)` : pos.quantity}</td>
           <td>${formatNum(pos.entry_price, dec)}</td>
@@ -2719,17 +2795,60 @@ function getSelectedFnoStrategy() {
   );
 }
 
+function renderStrategyComparisonBar(rows, autoSelected) {
+  const bar = el("strategy-compare-bar");
+  if (!bar) return;
+  if (!rows || !rows.length) {
+    bar.innerHTML = `<span class="panel-meta">No strategy comparison available yet.</span>`;
+    return;
+  }
+  const shortName = {
+    CRYPTO_TREND_PRO: "Trend Pro",
+    CONFLUENCE_TREND_MOMENTUM: "SuperTrend",
+    MEAN_REVERSION_VWAP_RSI: "Mean Rev",
+    BREAKOUT_VOLATILITY_SQUEEZE: "Vol Squeeze",
+  };
+  bar.innerHTML = `<span class="cmp-title">${autoSelected ? "★ AUTO-BEST RANKING:" : "STRATEGY RANKING:"}</span>` + rows.map((r) => {
+    const cls = r.selected ? "selected" : r.profitable ? "good" : "weak";
+    const lbl = shortName[r.strategy] || r.strategy;
+    return `
+      <button class="strat-cmp-chip ${cls}" data-pick-strat="${escapeHtml(r.strategy)}" title="Click to switch to ${escapeHtml(r.strategy)} (${r.strategy_trades} trades)">
+        <strong>${r.selected ? "★ " : ""}${escapeHtml(lbl)}</strong>
+        <span>PF ${Number(r.profit_factor || 0).toFixed(2)}</span>
+        <span class="${r.ls_cum_ret_pct >= 0 ? "up-text" : "down-text"}">${formatSignedPct(r.ls_cum_ret_pct, 1)}</span>
+      </button>
+    `;
+  }).join("");
+
+  bar.querySelectorAll("[data-pick-strat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.pickStrat;
+      state.strategy = target;
+      el("strategy-select").value = target;
+      if (el("screener-strategy-select")) el("screener-strategy-select").value = target;
+      if (el("home-stat-strategy")) el("home-stat-strategy").textContent = target;
+      selectInstrument(state.selectedTicker, state.selectedMarket);
+    });
+  });
+}
+
 async function loadFnoStrategies(ticker, market = null, refresh = false) {
   if (!ticker) return;
+  const reqId = (state.fnoReqId || 0) + 1;
+  state.fnoReqId = reqId;
   const specEl = el("fno-spec-badge");
-  if (specEl) specEl.textContent = `Computing Black-Scholes Greeks & 6 F&O strategies for ${ticker}...`;
+  const tabsEl = el("fno-strategy-tabs");
+  if (specEl) specEl.textContent = `Computing daily Black-Scholes Greeks, 6 F&O strategies & Option Chain for ${ticker}...`;
+  if (tabsEl && (!state.fnoData || state.fnoData.ticker !== String(ticker).trim().toUpperCase())) {
+    tabsEl.innerHTML = `<div class="scanner-empty">Loading live F&amp;O strategies for ${escapeHtml(ticker)}...</div>`;
+  }
 
   try {
     const params = new URLSearchParams({
       ticker: String(ticker).trim().toUpperCase(),
       expiry_days: String(state.fnoExpiryDays),
       lots: String(state.fnoLots),
-      interval: state.interval,
+      interval: "1d",
       strategy: state.strategy,
       refresh: refresh ? "true" : "false",
     });
@@ -2738,6 +2857,7 @@ async function loadFnoStrategies(ticker, market = null, refresh = false) {
     const resp = await fetch(`/api/fno/strategies?${params.toString()}`);
     const payload = await resp.json();
     if (!resp.ok) throw new Error(payload.detail || "F&O calculation error");
+    if (reqId !== state.fnoReqId) return; // Discard stale response from earlier rapid click
 
     state.fnoData = payload;
     if (
@@ -2748,9 +2868,85 @@ async function loadFnoStrategies(ticker, market = null, refresh = false) {
     }
     renderFnoPanel(payload);
     renderFnoComparisonTable(payload);
+    renderFnoOptionChain(payload);
   } catch (err) {
+    if (reqId !== state.fnoReqId) return;
     if (specEl) specEl.textContent = `F&O unavailable: ${err.message}`;
+    showToast("F&O Load Failed", err.message, "error");
   }
+}
+
+function renderFnoOptionChain(data) {
+  const tbody = el("fno-chain-tbody");
+  if (!tbody || !data) return;
+  const chain = data.option_chain || [];
+  if (!chain.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="scanner-empty">Option Chain unavailable for this symbol.</td></tr>`;
+    return;
+  }
+  const cur = data.spec?.currency || "$";
+  tbody.innerHTML = "";
+  chain.forEach((row) => {
+    const dec = row.strike < 10 ? 4 : 2;
+    const tr = document.createElement("tr");
+    if (row.is_atm) tr.className = "fno-atm-row";
+    tr.innerHTML = `
+      <td><button class="action-btn chain-buy-btn" data-side="BUY" data-type="CE" data-sym="${escapeHtml(row.call.symbol)}" data-px="${row.call.price}">Buy CE</button></td>
+      <td class="down-text">${cur}${formatNum(row.call.theta, 2)}</td>
+      <td class="up-text">+${row.call.delta}</td>
+      <td><strong>${cur}${formatNum(row.call.price, dec)}</strong></td>
+      <td style="text-align:center;"><strong>${cur}${formatNum(row.strike, dec)}</strong>${row.is_atm ? ` <span class="fsc-rec">ATM</span>` : ""}</td>
+      <td><strong>${cur}${formatNum(row.put.price, dec)}</strong></td>
+      <td class="down-text">${row.put.delta}</td>
+      <td class="down-text">${cur}${formatNum(row.put.theta, 2)}</td>
+      <td><button class="action-btn chain-buy-btn" data-side="BUY" data-type="PE" data-sym="${escapeHtml(row.put.symbol)}" data-px="${row.put.price}">Buy PE</button></td>
+    `;
+    tr.querySelectorAll(".chain-buy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const px = Number(btn.dataset.px);
+        const sym = btn.dataset.sym;
+        const optType = btn.dataset.type;
+        const qty = Number(data.qty || data.spec?.lot_size || 1);
+        try {
+          const resp = await fetch("/api/execute", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              broker: "PAPER",
+              ticker: data.ticker,
+              side: "BUY",
+              quantity: Math.max(0.0001, qty),
+              strategy: `OPT_CHAIN_${optType}`,
+              entry_price: Math.max(0.01, px),
+              stop_loss: Math.max(0.001, Number((px * 0.65).toFixed(4))),
+              take_profit: Number((px * 1.65).toFixed(4)),
+              risk_pct: state.riskPct,
+              tradingsymbol: sym,
+              exchange: data.spec.exchange,
+              product: "NRML",
+              order_type: "MARKET",
+              confirm_live: false,
+            }),
+          });
+          const res = await resp.json();
+          if (!resp.ok) throw new Error(res.detail || "Option paper trade failed");
+          showToast(
+            `Option Paper Buy Opened`,
+            `${sym} (${qty} qty @ ${cur}${formatNum(px, dec)})`,
+            "success",
+            "View Portfolio →",
+            () => switchSection("BROKER"),
+          );
+          if (el("fno-exec-feedback")) el("fno-exec-feedback").textContent = `✓ Bought ${sym} in Paper Portfolio`;
+          await loadExecutions();
+          await loadPaperPortfolio(false);
+        } catch (err) {
+          showToast("Option Trade Failed", err.message, "error");
+        }
+      });
+    });
+    tbody.appendChild(tr);
+  });
 }
 
 function renderFnoPanel(data) {
@@ -3056,10 +3252,26 @@ async function executeFnoStrategy(stratIdOverride = null) {
     const res = await resp.json();
     if (!resp.ok) throw new Error(res.detail || "F&O execution failed");
     setBanner(`F&O Trade Executed: ${res.ticket.id} · ${res.ticket.symbol} (${res.ticket.status})`);
+    if (el("fno-exec-feedback")) {
+      el("fno-exec-feedback").textContent = `✓ ${res.ticket.id} opened: ${res.ticket.symbol} (${res.ticket.status})`;
+      el("fno-exec-feedback").className = "fno-exec-feedback up-text";
+    }
+    showToast(
+      `F&O Strategy Executed`,
+      `${res.ticket.symbol} (${res.ticket.status})`,
+      "success",
+      "View Portfolio →",
+      () => switchSection("BROKER"),
+    );
     await loadExecutions();
     if (broker === "PAPER") await loadPaperPortfolio(false);
   } catch (err) {
     setBanner(`F&O execution error: ${err.message}`, true);
+    if (el("fno-exec-feedback")) {
+      el("fno-exec-feedback").textContent = `✕ ${err.message}`;
+      el("fno-exec-feedback").className = "fno-exec-feedback down-text";
+    }
+    showToast("F&O Execution Failed", err.message, "error");
   }
 }
 

@@ -177,7 +177,7 @@ def _get_or_analyze(
     slippage_bps: float | None = None,
     capital: float | None = None,
     risk_pct: float = 1.0,
-    strategy: str = "CRYPTO_TREND_PRO",
+    strategy: str = "AUTO_BEST",
     fast_mode: bool = False,
     refresh: bool = False,
     demo: bool = False,
@@ -234,7 +234,7 @@ def analyze(
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
     capital: float | None = Query(default=None, gt=0.0),
     risk_pct: float = Query(default=1.0, ge=0.25, le=5.0),
-    strategy: str = Query(default="CRYPTO_TREND_PRO"),
+    strategy: str = Query(default="AUTO_BEST"),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
@@ -326,7 +326,7 @@ def scan_markets(
     interval: str = Query(default="1d"),
     period: str | None = Query(default=None),
     slippage_bps: float | None = Query(default=None, ge=0.0, le=100.0),
-    strategy: str = Query(default="CRYPTO_TREND_PRO"),
+    strategy: str = Query(default="AUTO_BEST"),
     full: bool = Query(default=False),
     only_actionable: bool = Query(default=False),
     only_profitable_strategy: bool = Query(default=False),
@@ -388,7 +388,7 @@ def scan_markets(
             lf_ret = float(bt.get("long_flat_cum_ret_pct", 0.0) or 0.0)
             oos_win = float(bt.get("win_pct", 0.0) or 0.0)
             strategy_successful = bool(
-                (strat_trades >= 3 and strat_pf >= 1.02 and (ls_ret > 0.0 or lf_ret > 0.0))
+                (strat_trades >= 3 and strat_pf >= 1.08 and (ls_ret > 0.0 or lf_ret > 0.0))
                 or (strat_trades < 3 and strat_pf >= 1.0 and oos_win >= 50.0)
             )
 
@@ -399,6 +399,8 @@ def scan_markets(
                     "market": data["market"],
                     "sector": sector,
                     "strategy": tp["strategy"],
+                    "selected_strategy": tp.get("selected_strategy", tp["strategy"]),
+                    "auto_selected": tp.get("auto_selected", False),
                     "as_of_date": data["as_of_date"],
                     "last_close": data["last_close"],
                     "daily_change_pct": data["daily_change_pct"],
@@ -552,7 +554,7 @@ class ExecuteOrderRequest(BaseModel):
     ticker: str
     side: str
     quantity: float = Field(gt=0.0)
-    strategy: str = Field(default="CRYPTO_TREND_PRO")
+    strategy: str = Field(default="AUTO_BEST")
     entry_price: float = Field(gt=0.0)
     stop_loss: float = Field(gt=0.0)
     take_profit: float = Field(gt=0.0)
@@ -563,6 +565,7 @@ class ExecuteOrderRequest(BaseModel):
     order_type: str = Field(default="MARKET")
     coindcx_quote: str = Field(default="USDT")
     confirm_live: bool = False
+    demo: bool = False
 
 
 @app.get("/api/brokers/status")
@@ -648,6 +651,7 @@ def execute_order(req: ExecuteOrderRequest, request: Request) -> dict[str, Any]:
             order_type=req.order_type,
             coindcx_quote=req.coindcx_quote,
             confirm_live=req.confirm_live,
+            demo=req.demo,
         )
         return {"ok": True, "ticket": ticket}
     except ValueError as exc:
@@ -664,7 +668,7 @@ class ExecuteFnoRequest(BaseModel):
     expiry_days: int = Field(default=7, ge=1, le=90)
     lots: int = Field(default=1, ge=1, le=50)
     interval: str = Field(default="1d")
-    strategy: str = Field(default="CRYPTO_TREND_PRO")
+    strategy: str = Field(default="AUTO_BEST")
     exchange: str | None = None
     product: str = Field(default="NRML")
     order_type: str = Field(default="MARKET")
@@ -679,22 +683,28 @@ def fno_strategies(
     expiry_days: int = Query(default=7, ge=1, le=90),
     lots: int = Query(default=1, ge=1, le=50),
     interval: str = Query(default="1d"),
-    strategy: str = Query(default="CRYPTO_TREND_PRO"),
+    strategy: str = Query(default="AUTO_BEST"),
     refresh: bool = Query(default=False),
     demo: bool = Query(default=False),
 ) -> dict[str, Any]:
     clean_ticker = ticker.strip().upper()
     try:
+        # Always compute F&O IV & Greeks on daily bars for consistent institutional pricing
         analysis = _get_or_analyze(
             ticker=clean_ticker,
             market=market,
             horizon=1,
-            interval=interval,
+            interval="1d",
             strategy=strategy,
             fast_mode=True,
             refresh=refresh,
             demo=demo,
         )
+        analysis = dict(analysis)
+        if not demo:
+            live_q = fetch_recent_quote(clean_ticker)
+            if live_q is not None and live_q[0] > 0:
+                analysis["last_close"] = float(live_q[0])
         return build_fno_strategies(analysis, expiry_days=expiry_days, lots=lots)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -707,15 +717,21 @@ def fno_execute(req: ExecuteFnoRequest, request: Request) -> dict[str, Any]:
     is_live = req.broker.strip().upper() != "PAPER"
     _require_terminal_auth(request, is_live_broker=is_live)
     try:
+        clean_ticker = req.ticker.strip().upper()
         analysis = _get_or_analyze(
-            ticker=req.ticker.strip().upper(),
+            ticker=clean_ticker,
             market=req.market,
             horizon=1,
-            interval=req.interval,
+            interval="1d",
             strategy=req.strategy,
             fast_mode=True,
             demo=req.demo,
         )
+        analysis = dict(analysis)
+        if not req.demo:
+            live_q = fetch_recent_quote(clean_ticker)
+            if live_q is not None and live_q[0] > 0:
+                analysis["last_close"] = float(live_q[0])
         fno_payload = build_fno_strategies(analysis, expiry_days=req.expiry_days, lots=req.lots)
         ticket = execute_fno_order(
             broker=req.broker,
