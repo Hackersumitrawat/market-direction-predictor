@@ -545,13 +545,13 @@ def build_ensemble(random_state: int = 42) -> VotingClassifier:
     hgb = HistGradientBoostingClassifier(
         max_depth=3,
         learning_rate=0.04,
-        max_iter=90,
+        max_iter=60,
         l2_regularization=2.5,
         min_samples_leaf=25,
         random_state=random_state,
     )
     rf = RandomForestClassifier(
-        n_estimators=100,
+        n_estimators=60,
         max_depth=4,
         min_samples_leaf=20,
         random_state=random_state,
@@ -560,6 +560,16 @@ def build_ensemble(random_state: int = 42) -> VotingClassifier:
     return VotingClassifier(
         estimators=[("lr", lr_pipe), ("hgb", hgb), ("rf", rf)],
         voting="soft",
+    )
+
+
+def build_fast_ensemble(random_state: int = 42) -> Pipeline:
+    """Lightweight, OpenMP-free regularized linear classifier for rapid multi-market scans."""
+    return Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("lr", LogisticRegression(C=0.25, max_iter=400, random_state=random_state)),
+        ]
     )
 
 

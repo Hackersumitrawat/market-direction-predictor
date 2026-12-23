@@ -8,6 +8,7 @@ import hmac
 import os
 from pathlib import Path
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -47,11 +48,15 @@ app = FastAPI(title="Antigravity Quant Terminal", version="2.2.0")
 
 # Dynamic TTL cache: 30s for live intraday charts, 180s for daily charts.
 _ANALYSIS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_ANALYSIS_LOCK = threading.Lock()
+_ANALYSIS_INFLIGHT: dict[tuple[Any, ...], threading.Event] = {}
 _SCAN_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_SCAN_LOCK = threading.Lock()
+_SCAN_INFLIGHT: dict[tuple[Any, ...], threading.Event] = {}
 _NEWS_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
-_NEWS_TTL_SEC = 10.0
+_NEWS_TTL_SEC = 45.0
 _EARTH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
-_EARTH_TTL_SEC = 25.0
+_EARTH_TTL_SEC = 45.0
 _STRIP_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _STRIP_TTL_SEC = 60.0
 _ACTIVE_SESSIONS: dict[str, float] = {}
@@ -202,26 +207,58 @@ def _get_or_analyze(
     now = time.time()
     ttl = _cache_ttl_for_interval(norm_interval)
 
-    if not refresh and cache_key in _ANALYSIS_CACHE:
-        cached_at, payload = _ANALYSIS_CACHE[cache_key]
-        if now - cached_at < ttl:
-            return payload
+    ev: threading.Event | None = None
+    is_owner = False
+    while True:
+        with _ANALYSIS_LOCK:
+            if not refresh and cache_key in _ANALYSIS_CACHE:
+                cached_at, payload = _ANALYSIS_CACHE[cache_key]
+                if now - cached_at < ttl:
+                    return payload
+            inflight = _ANALYSIS_INFLIGHT.get(cache_key)
+            if inflight is not None and not refresh:
+                ev = inflight
+                is_owner = False
+            else:
+                ev = threading.Event()
+                _ANALYSIS_INFLIGHT[cache_key] = ev
+                is_owner = True
+                break
+        if not is_owner and ev is not None:
+            ev.wait(timeout=30.0)
+            now = time.time()
+            with _ANALYSIS_LOCK:
+                if cache_key in _ANALYSIS_CACHE:
+                    cached_at, payload = _ANALYSIS_CACHE[cache_key]
+                    if now - cached_at < ttl:
+                        return payload
+            # Fallback to owning a fresh attempt if waiter timed out or owner failed
+            refresh = False
 
-    payload = analyze_ticker(
-        ticker=clean_ticker,
-        market=market,
-        horizon=horizon,
-        period=eff_period,
-        interval=norm_interval,
-        slippage_bps=slippage_bps,
-        capital=capital,
-        risk_pct=risk_pct,
-        strategy=norm_strat,
-        fast_mode=fast_mode,
-        demo=demo,
-    )
-    _ANALYSIS_CACHE[cache_key] = (now, payload)
-    return payload
+    try:
+        payload = analyze_ticker(
+            ticker=clean_ticker,
+            market=market,
+            horizon=horizon,
+            period=eff_period,
+            interval=norm_interval,
+            slippage_bps=slippage_bps,
+            capital=capital,
+            risk_pct=risk_pct,
+            strategy=norm_strat,
+            fast_mode=fast_mode,
+            demo=demo,
+        )
+        with _ANALYSIS_LOCK:
+            _ANALYSIS_CACHE[cache_key] = (time.time(), payload)
+        return payload
+    finally:
+        with _ANALYSIS_LOCK:
+            cur = _ANALYSIS_INFLIGHT.get(cache_key)
+            if cur is ev:
+                _ANALYSIS_INFLIGHT.pop(cache_key, None)
+        if ev is not None:
+            ev.set()
 
 
 @app.get("/api/analyze")
@@ -357,10 +394,32 @@ def scan_markets(
     )
     now = time.time()
     ttl = _cache_ttl_for_interval(norm_interval)
-    if not refresh and scan_key in _SCAN_CACHE:
-        cached_at, cached_payload = _SCAN_CACHE[scan_key]
-        if now - cached_at < ttl:
-            return cached_payload
+    scan_ev: threading.Event | None = None
+    is_scan_owner = False
+    while True:
+        with _SCAN_LOCK:
+            if not refresh and scan_key in _SCAN_CACHE:
+                cached_at, cached_payload = _SCAN_CACHE[scan_key]
+                if now - cached_at < ttl:
+                    return cached_payload
+            inflight = _SCAN_INFLIGHT.get(scan_key)
+            if inflight is not None and not refresh:
+                scan_ev = inflight
+                is_scan_owner = False
+            else:
+                scan_ev = threading.Event()
+                _SCAN_INFLIGHT[scan_key] = scan_ev
+                is_scan_owner = True
+                break
+        if not is_scan_owner and scan_ev is not None:
+            scan_ev.wait(timeout=45.0)
+            now = time.time()
+            with _SCAN_LOCK:
+                if scan_key in _SCAN_CACHE:
+                    cached_at, cached_payload = _SCAN_CACHE[scan_key]
+                    if now - cached_at < ttl:
+                        return cached_payload
+            refresh = False
 
     def _scan_one(entry: tuple[str, str, str]) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
         sym, mkt, sector = entry
@@ -446,55 +505,66 @@ def scan_markets(
         except Exception as exc:  # noqa: BLE001
             return None, {"ticker": sym, "error": str(exc)}
 
-    items: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        for row, err in pool.map(_scan_one, targets):
-            if row is not None:
-                items.append(row)
-            elif err is not None:
-                errors.append(err)
+    try:
+        t0 = time.perf_counter()
+        items: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for row, err in pool.map(_scan_one, targets):
+                if row is not None:
+                    items.append(row)
+                elif err is not None:
+                    errors.append(err)
 
-    total_scanned = len(items)
-    actionable_count = sum(1 for r in items if not r["trade_decision"].startswith("NO TRADE"))
-    strategy_working_count = sum(1 for r in items if r["strategy_successful"])
-    trade_ready_count = sum(
-        1 for r in items if (not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]
-    )
+        total_scanned = len(items)
+        actionable_count = sum(1 for r in items if not r["trade_decision"].startswith("NO TRADE"))
+        strategy_working_count = sum(1 for r in items if r["strategy_successful"])
+        trade_ready_count = sum(
+            1 for r in items if (not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]
+        )
 
-    if only_actionable:
-        items = [r for r in items if not r["trade_decision"].startswith("NO TRADE")]
-    if only_profitable_strategy:
-        items = [r for r in items if r["strategy_successful"]]
+        if only_actionable:
+            items = [r for r in items if not r["trade_decision"].startswith("NO TRADE")]
+        if only_profitable_strategy:
+            items = [r for r in items if r["strategy_successful"]]
 
-    # Sort trade-ready (actionable + strategy working) first, then actionable, strategy working, PF, confidence
-    items.sort(
-        key=lambda r: (
-            1 if ((not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]) else 0,
-            0 if r["trade_decision"].startswith("NO TRADE") else 1,
-            1 if r["strategy_successful"] else 0,
-            r["profit_factor"],
-            r["predicted_win_pct"],
-        ),
-        reverse=True,
-    )
-    payload = {
-        "market": market.strip().upper(),
-        "strategy": strategy.strip().upper(),
-        "horizon_days": horizon,
-        "interval": norm_interval,
-        "demo": demo,
-        "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "total_scanned": total_scanned,
-        "actionable_count": actionable_count,
-        "strategy_working_count": strategy_working_count,
-        "trade_ready_count": trade_ready_count,
-        "count": len(items),
-        "items": items,
-        "errors": errors,
-    }
-    _SCAN_CACHE[scan_key] = (time.time(), payload)
-    return payload
+        # Sort trade-ready (actionable + strategy working) first, then actionable, strategy working, PF, confidence
+        items.sort(
+            key=lambda r: (
+                1 if ((not r["trade_decision"].startswith("NO TRADE")) and r["strategy_successful"]) else 0,
+                0 if r["trade_decision"].startswith("NO TRADE") else 1,
+                1 if r["strategy_successful"] else 0,
+                r["profit_factor"],
+                r["predicted_win_pct"],
+            ),
+            reverse=True,
+        )
+        payload = {
+            "market": market.strip().upper(),
+            "strategy": strategy.strip().upper(),
+            "horizon_days": horizon,
+            "interval": norm_interval,
+            "demo": demo,
+            "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "scan_duration_sec": round(time.perf_counter() - t0, 2),
+            "total_scanned": total_scanned,
+            "actionable_count": actionable_count,
+            "strategy_working_count": strategy_working_count,
+            "trade_ready_count": trade_ready_count,
+            "count": len(items),
+            "items": items,
+            "errors": errors,
+        }
+        with _SCAN_LOCK:
+            _SCAN_CACHE[scan_key] = (time.time(), payload)
+        return payload
+    finally:
+        with _SCAN_LOCK:
+            cur = _SCAN_INFLIGHT.get(scan_key)
+            if cur is scan_ev:
+                _SCAN_INFLIGHT.pop(scan_key, None)
+        if scan_ev is not None:
+            scan_ev.set()
 
 
 def _fetch_strip_item(item: tuple[str, str, str]) -> dict[str, Any] | None:

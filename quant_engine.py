@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import math
 import re
+import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -19,6 +22,7 @@ import yfinance as yf
 from predictor import (
     _compute_adx,
     build_ensemble,
+    build_fast_ensemble,
     build_features,
     default_period_for_interval,
     fetch_ohlcv,
@@ -433,20 +437,50 @@ def _extract_news_item(raw_item: dict[str, Any]) -> NewsArticle | None:
     )
 
 
-def fetch_and_score_news(ticker: str, count: int = 12, demo: bool = False) -> dict[str, Any]:
+_TICKER_NEWS_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_TICKER_NEWS_LOCK = threading.Lock()
+_TICKER_NEWS_TTL_SEC = 300.0
+
+
+def fetch_and_score_news(
+    ticker: str,
+    count: int = 12,
+    demo: bool = False,
+    cache_only: bool = False,
+) -> dict[str, Any]:
     """Fetch latest ticker news (with macro proxy fallback for FX/metals) and score sentiment."""
+    clean_sym = ticker.strip().upper()
+    cache_key = (clean_sym, demo)
+    now = time.time()
+    with _TICKER_NEWS_LOCK:
+        cached = _TICKER_NEWS_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _TICKER_NEWS_TTL_SEC:
+            return cached[1]
+
+    if cache_only and not demo:
+        return {
+            "condition": "NEUTRAL",
+            "score_pct": 0.0,
+            "article_count": 0,
+            "bullish_count": 0,
+            "bearish_count": 0,
+            "neutral_count": 0,
+            "reason": "Fast-scan mode (open full chart for live ticker headlines).",
+            "articles": [],
+        }
+
     proxy_used: str | None = None
     if demo:
         sample = [
             {
-                "title": f"{ticker} posts strong momentum as institutional inflows rise",
+                "title": f"{clean_sym} posts strong momentum as institutional inflows rise",
                 "summary": "Analysts highlight resilient volume and positive multi-week breakout structure.",
                 "publisher": "Terminal Demo Wire",
                 "pubDate": "2026-11-30 14:30 UTC",
                 "link": "",
             },
             {
-                "title": f"Traders watch macro volatility ahead of key rate decision affecting {ticker}",
+                "title": f"Traders watch macro volatility ahead of key rate decision affecting {clean_sym}",
                 "summary": "Options pricing reflects balanced positioning near short-term moving averages.",
                 "publisher": "Global Markets Desk",
                 "pubDate": "2026-11-30 11:15 UTC",
@@ -456,9 +490,9 @@ def fetch_and_score_news(ticker: str, count: int = 12, demo: bool = False) -> di
         articles = [a for a in (_extract_news_item(x) for x in sample) if a is not None]
     else:
         articles = []
-        candidates = [ticker]
-        if ticker in NEWS_FALLBACK_TICKER:
-            candidates.append(NEWS_FALLBACK_TICKER[ticker])
+        candidates = [clean_sym]
+        if clean_sym in NEWS_FALLBACK_TICKER:
+            candidates.append(NEWS_FALLBACK_TICKER[clean_sym])
         for idx, cand in enumerate(candidates):
             try:
                 tk = yf.Ticker(cand)
@@ -509,7 +543,7 @@ def fetch_and_score_news(ticker: str, count: int = 12, demo: bool = False) -> di
         condition = "NEUTRAL"
         reason = "No recent ticker-specific news headlines returned by Yahoo Finance."
 
-    return {
+    payload = {
         "condition": condition,
         "score_pct": score_pct,
         "article_count": len(articles),
@@ -519,6 +553,9 @@ def fetch_and_score_news(ticker: str, count: int = 12, demo: bool = False) -> di
         "reason": reason,
         "articles": [asdict(a) for a in articles],
     }
+    with _TICKER_NEWS_LOCK:
+        _TICKER_NEWS_CACHE[cache_key] = (time.time(), payload)
+    return payload
 
 
 SECTOR_NEWS_SOURCES: dict[str, list[str]] = {
@@ -599,25 +636,38 @@ def fetch_sector_news(sector: str = "ALL", count_per_source: int = 5, demo: bool
                 "sentiment_score": score,
             })
     else:
-        for sec in sectors_to_fetch:
-            tickers = SECTOR_NEWS_SOURCES[sec]
-            for tk_sym in tickers[:2]:
-                try:
-                    raw_news = yf.Ticker(tk_sym).get_news(count=count_per_source, tab="news") or []
-                    for item in raw_news:
-                        parsed = _extract_news_item(item)
-                        if parsed is None:
-                            continue
-                        key = parsed.title.lower()
-                        if key in seen_titles:
-                            continue
-                        seen_titles.add(key)
-                        assigned_sec = _classify_article_sector(parsed.title, parsed.summary, sec)
-                        row = asdict(parsed)
-                        row["sector"] = sec if norm_sector != "ALL" else assigned_sec
-                        collected.append(row)
-                except Exception:
+        pairs = [
+            (sec, tk_sym)
+            for sec in sectors_to_fetch
+            for tk_sym in SECTOR_NEWS_SOURCES[sec][:2]
+        ]
+
+        def _fetch_pair(pair: tuple[str, str]) -> tuple[str, list[NewsArticle]]:
+            sec_name, tk_sym = pair
+            parsed_items: list[NewsArticle] = []
+            try:
+                raw_news = yf.Ticker(tk_sym).get_news(count=count_per_source, tab="news") or []
+                for item in raw_news:
+                    parsed = _extract_news_item(item)
+                    if parsed is not None:
+                        parsed_items.append(parsed)
+            except Exception:
+                return sec_name, []
+            return sec_name, parsed_items
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            fetched_batches = list(pool.map(_fetch_pair, pairs))
+
+        for sec, parsed_items in fetched_batches:
+            for parsed in parsed_items:
+                key = parsed.title.lower()
+                if key in seen_titles:
                     continue
+                seen_titles.add(key)
+                assigned_sec = _classify_article_sector(parsed.title, parsed.summary, sec)
+                row = asdict(parsed)
+                row["sector"] = sec if norm_sector != "ALL" else assigned_sec
+                collected.append(row)
 
     # Per-sector sentiment rollup
     sector_summary: dict[str, dict[str, Any]] = {}
@@ -1615,193 +1665,221 @@ def analyze_ticker(
     if not clean_ticker:
         raise ValueError("Ticker cannot be empty.")
 
-    norm_interval = normalize_interval(interval)
-    effective_period = period or default_period_for_interval(norm_interval)
-    resolved_market, display_name = _infer_market_and_name(clean_ticker, market)
-    is_24x7 = resolved_market in {"CRYPTO", "FOREX"}
-    is_crypto = resolved_market == "CRYPTO"
+    news_executor: ThreadPoolExecutor | None = None
+    news_future = None
+    if not fast_mode and not demo:
+        news_executor = ThreadPoolExecutor(max_workers=1)
+        news_future = news_executor.submit(fetch_and_score_news, clean_ticker, 12, False, False)
 
-    cost_bps = float(slippage_bps) if slippage_bps is not None else _default_slippage_bps(resolved_market)
-    round_trip_cost = cost_bps / 10_000.0
-    acct_capital = float(capital) if capital is not None and capital > 0 else (100_000.0 if resolved_market == "INDIA" else 10_000.0)
+    try:
+        norm_interval = normalize_interval(interval)
+        effective_period = period or default_period_for_interval(norm_interval)
+        resolved_market, display_name = _infer_market_and_name(clean_ticker, market)
+        is_24x7 = resolved_market in {"CRYPTO", "FOREX"}
+        is_crypto = resolved_market == "CRYPTO"
 
-    if demo:
-        seed = abs(hash(f"{clean_ticker}:{norm_interval}")) % 10_000
-        if norm_interval == "1d":
-            n_bars = 2500 if effective_period in {"10y", "max"} else (1750 if effective_period == "7y" else 1260)
+        cost_bps = float(slippage_bps) if slippage_bps is not None else _default_slippage_bps(resolved_market)
+        round_trip_cost = cost_bps / 10_000.0
+        acct_capital = float(capital) if capital is not None and capital > 0 else (100_000.0 if resolved_market == "INDIA" else 10_000.0)
+
+        if demo:
+            seed = abs(hash(f"{clean_ticker}:{norm_interval}")) % 10_000
+            if norm_interval == "1d":
+                n_bars = 2500 if effective_period in {"10y", "max"} else (1750 if effective_period == "7y" else 1260)
+            else:
+                n_bars = 650
+            ohlcv = generate_synthetic_ohlcv(seed=seed, n_days=n_bars, start_price=150.0, interval=norm_interval)
         else:
-            n_bars = 650
-        ohlcv = generate_synthetic_ohlcv(seed=seed, n_days=n_bars, start_price=150.0, interval=norm_interval)
-    else:
-        ohlcv = fetch_ohlcv(clean_ticker, period=effective_period, interval=norm_interval)
-        max_bars = 3000 if norm_interval in {"1d", "1wk"} else 1500
-        if len(ohlcv) > max_bars:
-            ohlcv = ohlcv.tail(max_bars).copy()
+            ohlcv = fetch_ohlcv(clean_ticker, period=effective_period, interval=norm_interval)
+            max_bars = 3000 if norm_interval in {"1d", "1wk"} else 1500
+            if len(ohlcv) > max_bars:
+                ohlcv = ohlcv.tail(max_bars).copy()
 
-    X, y, fwd_ret, latest_row = build_features(ohlcv, horizon=horizon, interval=norm_interval)
+        X, y, fwd_ret, latest_row = build_features(ohlcv, horizon=horizon, interval=norm_interval)
 
-    # Purged & embargoed walk-forward splits (gap = horizon + 2) to curb autocorrelation leakage
-    embargo_gap = horizon + 2
-    effective_splits = min(3 if fast_mode else 5, max(2, len(X) // (180 if fast_mode else 120)))
-    tscv = TimeSeriesSplit(n_splits=effective_splits, gap=embargo_gap)
+        # Purged & embargoed walk-forward splits (gap = horizon + 2) to curb autocorrelation leakage
+        embargo_gap = horizon + 2
+        effective_splits = 2 if fast_mode else min(5, max(2, len(X) // 120))
+        model_factory = build_fast_ensemble if fast_mode else build_ensemble
+        tscv = TimeSeriesSplit(n_splits=effective_splits, gap=embargo_gap)
 
-    oos_ts_list: list[pd.Timestamp] = []
-    oos_dates: list[str] = []
-    oos_true: list[int] = []
-    oos_pred: list[int] = []
-    oos_p_up: list[float] = []
-    oos_conf: list[float] = []
-    oos_actual_ret: list[float] = []
+        oos_ts_list: list[pd.Timestamp] = []
+        oos_dates: list[str] = []
+        oos_true: list[int] = []
+        oos_pred: list[int] = []
+        oos_p_up: list[float] = []
+        oos_conf: list[float] = []
+        oos_actual_ret: list[float] = []
 
-    for train_idx, test_idx in tscv.split(X):
-        y_train = y.iloc[train_idx]
-        if y_train.nunique() < 2 or len(y_train) < 45:
-            continue
+        for train_idx, test_idx in tscv.split(X):
+            y_train = y.iloc[train_idx]
+            if y_train.nunique() < 2 or len(y_train) < 45:
+                continue
 
-        clf = build_ensemble(random_state=random_state)
-        clf.fit(X.iloc[train_idx], y_train)
-        probs = clf.predict_proba(X.iloc[test_idx])
-        classes = list(clf.classes_)
-        p_up_fold = probs[:, classes.index(1)]
-        preds_fold = (p_up_fold >= 0.5).astype(int)
-        conf_fold = np.maximum(p_up_fold, 1.0 - p_up_fold)
+            clf = model_factory(random_state=random_state)
+            clf.fit(X.iloc[train_idx], y_train)
+            probs = clf.predict_proba(X.iloc[test_idx])
+            classes = list(clf.classes_)
+            p_up_fold = probs[:, classes.index(1)]
+            preds_fold = (p_up_fold >= 0.5).astype(int)
+            conf_fold = np.maximum(p_up_fold, 1.0 - p_up_fold)
 
-        for i, tidx in enumerate(test_idx):
-            ts = X.index[tidx]
-            oos_ts_list.append(ts)
-            oos_dates.append(_format_bar_ts(ts, norm_interval))
-            oos_true.append(int(y.iloc[tidx]))
-            oos_pred.append(int(preds_fold[i]))
-            oos_p_up.append(float(p_up_fold[i]))
-            oos_conf.append(float(conf_fold[i]))
-            oos_actual_ret.append(float(fwd_ret.iloc[tidx]))
+            for i, tidx in enumerate(test_idx):
+                ts = X.index[tidx]
+                oos_ts_list.append(ts)
+                oos_dates.append(_format_bar_ts(ts, norm_interval))
+                oos_true.append(int(y.iloc[tidx]))
+                oos_pred.append(int(preds_fold[i]))
+                oos_p_up.append(float(p_up_fold[i]))
+                oos_conf.append(float(conf_fold[i]))
+                oos_actual_ret.append(float(fwd_ret.iloc[tidx]))
 
-    if not oos_true:
-        raise ValueError(f"Insufficient historical diversity to evaluate {clean_ticker} ({norm_interval}).")
+        if not oos_true:
+            raise ValueError(f"Insufficient historical diversity to evaluate {clean_ticker} ({norm_interval}).")
 
-    y_true_arr = np.asarray(oos_true, dtype=int)
-    y_pred_arr = np.asarray(oos_pred, dtype=int)
-    conf_arr = np.asarray(oos_conf, dtype=float)
-    actual_ret_arr = np.asarray(oos_actual_ret, dtype=float)
+        y_true_arr = np.asarray(oos_true, dtype=int)
+        y_pred_arr = np.asarray(oos_pred, dtype=int)
+        conf_arr = np.asarray(oos_conf, dtype=float)
+        actual_ret_arr = np.asarray(oos_actual_ret, dtype=float)
 
-    total_trades = len(y_true_arr)
-    wins_mask = y_true_arr == y_pred_arr
-    winning_trades = int(np.sum(wins_mask))
-    losing_trades = total_trades - winning_trades
-    oos_win_pct = float(accuracy_score(y_true_arr, y_pred_arr) * 100.0)
+        total_trades = len(y_true_arr)
+        wins_mask = y_true_arr == y_pred_arr
+        winning_trades = int(np.sum(wins_mask))
+        losing_trades = total_trades - winning_trades
+        oos_win_pct = float(accuracy_score(y_true_arr, y_pred_arr) * 100.0)
 
-    high_mask = conf_arr >= conf_threshold
-    high_conf_trades = int(np.sum(high_mask))
-    high_conf_win_pct = (
-        float(accuracy_score(y_true_arr[high_mask], y_pred_arr[high_mask]) * 100.0)
-        if high_conf_trades > 0
-        else None
-    )
-
-    up_mask = y_pred_arr == 1
-    down_mask = y_pred_arr == 0
-    up_win_pct = float(accuracy_score(y_true_arr[up_mask], y_pred_arr[up_mask]) * 100.0) if np.any(up_mask) else None
-    down_win_pct = float(accuracy_score(y_true_arr[down_mask], y_pred_arr[down_mask]) * 100.0) if np.any(down_mask) else None
-    baseline_up_pct = float(np.mean(y_true_arr == 1) * 100.0)
-
-    oos_p_up_arr = np.asarray(oos_p_up, dtype=float)
-    bt_by_strategy: dict[str, dict[str, Any]] = {}
-    strategy_comparison: list[dict[str, Any]] = []
-    for cand in CONCRETE_STRATEGIES:
-        cand_bt = _run_strategy_backtest(
-            ohlcv=ohlcv,
-            oos_ts_list=oos_ts_list,
-            oos_p_up=oos_p_up_arr,
-            strategy=cand,
-            round_trip_cost=round_trip_cost,
-            interval=norm_interval,
-            is_24x7=is_24x7,
-            is_crypto=is_crypto,
+        high_mask = conf_arr >= conf_threshold
+        high_conf_trades = int(np.sum(high_mask))
+        high_conf_win_pct = (
+            float(accuracy_score(y_true_arr[high_mask], y_pred_arr[high_mask]) * 100.0)
+            if high_conf_trades > 0
+            else None
         )
-        bt_by_strategy[cand] = cand_bt
-        pf = float(cand_bt["profit_factor"])
-        sharpe = float(cand_bt["sharpe_ratio"])
-        ls_ret = float(cand_bt["ls_cum_ret_pct"])
-        lf_ret = float(cand_bt["lf_cum_ret_pct"])
-        max_dd = float(cand_bt["max_drawdown_pct"])
-        tr_cnt = int(cand_bt["strategy_trades"])
-        score = (
-            (pf - 1.0) * 45.0
-            + sharpe * 14.0
-            + float(np.clip(ls_ret, -40.0, 120.0)) * 0.22
-            + float(np.clip(lf_ret, -40.0, 120.0)) * 0.12
-            - abs(max_dd) * 0.25
-        )
-        if tr_cnt < 3:
-            score -= 25.0
-        if pf < 1.05 or (ls_ret <= 0.0 and lf_ret <= 0.0):
-            score -= 30.0
-        strategy_comparison.append({
-            "strategy": cand,
-            "score": round(score, 2),
-            "profit_factor": pf,
-            "sharpe_ratio": sharpe,
-            "ls_cum_ret_pct": ls_ret,
-            "lf_cum_ret_pct": lf_ret,
-            "max_drawdown_pct": max_dd,
-            "strategy_trades": tr_cnt,
-            "strategy_win_pct": cand_bt["strategy_win_pct"],
-            "payoff_ratio": cand_bt["payoff_ratio"],
-            "active_position": cand_bt["active_position"],
-            "profitable": bool(tr_cnt >= 3 and pf >= 1.08 and (ls_ret > 0.0 or lf_ret > 0.0)),
-        })
 
-    strategy_comparison.sort(key=lambda row: row["score"], reverse=True)
-    req_strat = (strategy or "AUTO_BEST").strip().upper()
-    if req_strat == "AUTO_BEST" or req_strat not in bt_by_strategy:
-        resolved_strategy = strategy_comparison[0]["strategy"]
-        auto_selected = req_strat == "AUTO_BEST"
-    else:
-        resolved_strategy = req_strat
-        auto_selected = False
+        up_mask = y_pred_arr == 1
+        down_mask = y_pred_arr == 0
+        up_win_pct = float(accuracy_score(y_true_arr[up_mask], y_pred_arr[up_mask]) * 100.0) if np.any(up_mask) else None
+        down_win_pct = float(accuracy_score(y_true_arr[down_mask], y_pred_arr[down_mask]) * 100.0) if np.any(down_mask) else None
+        baseline_up_pct = float(np.mean(y_true_arr == 1) * 100.0)
 
-    for row in strategy_comparison:
-        row["selected"] = row["strategy"] == resolved_strategy
+        oos_p_up_arr = np.asarray(oos_p_up, dtype=float)
+        bt_by_strategy: dict[str, dict[str, Any]] = {}
+        strategy_comparison: list[dict[str, Any]] = []
+        for cand in CONCRETE_STRATEGIES:
+            cand_bt = _run_strategy_backtest(
+                ohlcv=ohlcv,
+                oos_ts_list=oos_ts_list,
+                oos_p_up=oos_p_up_arr,
+                strategy=cand,
+                round_trip_cost=round_trip_cost,
+                interval=norm_interval,
+                is_24x7=is_24x7,
+                is_crypto=is_crypto,
+            )
+            bt_by_strategy[cand] = cand_bt
+            pf = float(cand_bt["profit_factor"])
+            sharpe = float(cand_bt["sharpe_ratio"])
+            ls_ret = float(cand_bt["ls_cum_ret_pct"])
+            lf_ret = float(cand_bt["lf_cum_ret_pct"])
+            max_dd = float(cand_bt["max_drawdown_pct"])
+            tr_cnt = int(cand_bt["strategy_trades"])
+            score = (
+                (pf - 1.0) * 45.0
+                + sharpe * 14.0
+                + float(np.clip(ls_ret, -40.0, 120.0)) * 0.22
+                + float(np.clip(lf_ret, -40.0, 120.0)) * 0.12
+                - abs(max_dd) * 0.25
+            )
+            if tr_cnt < 3:
+                score -= 25.0
+            if pf < 1.05 or (ls_ret <= 0.0 and lf_ret <= 0.0):
+                score -= 30.0
+            strategy_comparison.append({
+                "strategy": cand,
+                "score": round(score, 2),
+                "profit_factor": pf,
+                "sharpe_ratio": sharpe,
+                "ls_cum_ret_pct": ls_ret,
+                "lf_cum_ret_pct": lf_ret,
+                "max_drawdown_pct": max_dd,
+                "strategy_trades": tr_cnt,
+                "strategy_win_pct": cand_bt["strategy_win_pct"],
+                "payoff_ratio": cand_bt["payoff_ratio"],
+                "active_position": cand_bt["active_position"],
+                "profitable": bool(tr_cnt >= 3 and pf >= 1.08 and (ls_ret > 0.0 or lf_ret > 0.0)),
+            })
 
-    bt = bt_by_strategy[resolved_strategy]
+        strategy_comparison.sort(key=lambda row: row["score"], reverse=True)
+        req_strat = (strategy or "AUTO_BEST").strip().upper()
+        if req_strat == "AUTO_BEST" or req_strat not in bt_by_strategy:
+            resolved_strategy = strategy_comparison[0]["strategy"]
+            auto_selected = req_strat == "AUTO_BEST"
+        else:
+            resolved_strategy = req_strat
+            auto_selected = False
 
-    final_clf = build_ensemble(random_state=random_state)
-    final_clf.fit(X, y)
-    live_probs = final_clf.predict_proba(latest_row)[0]
-    live_classes = list(final_clf.classes_)
-    p_up = float(live_probs[live_classes.index(1)])
-    p_down = float(live_probs[live_classes.index(0)])
+        for row in strategy_comparison:
+            row["selected"] = row["strategy"] == resolved_strategy
 
-    direction = "UP" if p_up >= 0.5 else "DOWN"
-    predicted_win_pct = max(p_up, p_down) * 100.0
+        bt = bt_by_strategy[resolved_strategy]
 
-    final_reg = Pipeline([("scaler", StandardScaler()), ("ridge", Ridge(alpha=30.0))])
-    final_reg.fit(X, fwd_ret.clip(-0.12, 0.12))
-    ridge_expected_ret = float(final_reg.predict(latest_row)[0])
+        final_clf = model_factory(random_state=random_state)
+        final_clf.fit(X, y)
+        live_probs = final_clf.predict_proba(latest_row)[0]
+        live_classes = list(final_clf.classes_)
+        p_up = float(live_probs[live_classes.index(1)])
+        p_down = float(live_probs[live_classes.index(0)])
 
-    dir_sign = 1.0 if direction == "UP" else -1.0
-    median_abs_move = float(np.median(np.abs(actual_ret_arr)))
-    conviction_edge = max(0.05, (max(p_up, p_down) - 0.5) * 2.0)
-    empirical_move = dir_sign * median_abs_move * (0.65 + 0.85 * conviction_edge)
-    if np.sign(ridge_expected_ret) == dir_sign:
-        expected_move = 0.5 * ridge_expected_ret + 0.5 * empirical_move
-    else:
-        expected_move = empirical_move
-    expected_move = float(np.clip(expected_move, -0.15, 0.15))
+        direction = "UP" if p_up >= 0.5 else "DOWN"
+        predicted_win_pct = max(p_up, p_down) * 100.0
 
-    as_of_ts = latest_row.index[-1]
-    as_of_date = _format_bar_ts(as_of_ts, norm_interval)
-    last_close = float(ohlcv.loc[as_of_ts, "Close"])
-    prev_bar_close = float(ohlcv["Close"].iloc[-2]) if len(ohlcv) >= 2 else last_close
-    daily_change_pct = ((last_close / prev_bar_close) - 1.0) * 100.0 if prev_bar_close > 0 else 0.0
+        final_reg = Pipeline([("scaler", StandardScaler()), ("ridge", Ridge(alpha=30.0))])
+        final_reg.fit(X, fwd_ret.clip(-0.12, 0.12))
+        ridge_expected_ret = float(final_reg.predict(latest_row)[0])
 
-    factors = _compute_factor_snapshot(ohlcv, interval=norm_interval, is_24x7=is_24x7)
-    atr_band = (factors["atr14_pct"] / 100.0) * math.sqrt(horizon)
-    target_price = last_close * (1.0 + expected_move)
-    target_low = last_close * (1.0 + expected_move - atr_band)
-    target_high = last_close * (1.0 + expected_move + atr_band)
+        dir_sign = 1.0 if direction == "UP" else -1.0
+        median_abs_move = float(np.median(np.abs(actual_ret_arr)))
+        conviction_edge = max(0.05, (max(p_up, p_down) - 0.5) * 2.0)
+        empirical_move = dir_sign * median_abs_move * (0.65 + 0.85 * conviction_edge)
+        if np.sign(ridge_expected_ret) == dir_sign:
+            expected_move = 0.5 * ridge_expected_ret + 0.5 * empirical_move
+        else:
+            expected_move = empirical_move
+        expected_move = float(np.clip(expected_move, -0.15, 0.15))
 
-    news = fetch_and_score_news(clean_ticker, count=12, demo=demo)
+        as_of_ts = latest_row.index[-1]
+        as_of_date = _format_bar_ts(as_of_ts, norm_interval)
+        last_close = float(ohlcv.loc[as_of_ts, "Close"])
+        prev_bar_close = float(ohlcv["Close"].iloc[-2]) if len(ohlcv) >= 2 else last_close
+        daily_change_pct = ((last_close / prev_bar_close) - 1.0) * 100.0 if prev_bar_close > 0 else 0.0
+
+        factors = _compute_factor_snapshot(ohlcv, interval=norm_interval, is_24x7=is_24x7)
+        atr_band = (factors["atr14_pct"] / 100.0) * math.sqrt(horizon)
+        target_price = last_close * (1.0 + expected_move)
+        target_low = last_close * (1.0 + expected_move - atr_band)
+        target_high = last_close * (1.0 + expected_move + atr_band)
+
+        if fast_mode:
+            news = fetch_and_score_news(clean_ticker, count=12, demo=demo, cache_only=not demo)
+        elif news_future is not None:
+            try:
+                news = news_future.result(timeout=12)
+            except Exception:
+                news = {
+                    "condition": "NEUTRAL",
+                    "score_pct": 0.0,
+                    "article_count": 0,
+                    "bullish_count": 0,
+                    "bearish_count": 0,
+                    "neutral_count": 0,
+                    "reason": "Live ticker news timed out; proceeding with price & strategy signals.",
+                    "articles": [],
+                }
+        else:
+            news = fetch_and_score_news(clean_ticker, count=12, demo=True)
+    finally:
+        if news_executor is not None:
+            news_executor.shutdown(wait=False)
     trade_plan = _build_trade_plan(
         direction=direction,
         predicted_win_pct=predicted_win_pct,

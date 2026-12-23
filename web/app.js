@@ -49,6 +49,8 @@ const state = {
   screenerFilter: "TRADE_READY",
   screenerSort: "ready",
   scanResults: null,
+  isScanning: false,
+  scanController: null,
   fnoData: null,
   fnoExpiryDays: 7,
   fnoLots: 1,
@@ -1202,15 +1204,15 @@ function toggleAutoLive() {
 }
 
 function tickLiveAuto() {
-  if (!state.liveAuto) return;
+  if (!state.liveAuto || state.isScanning) return;
   state.chartCountdown -= 1;
   if (state.chartCountdown <= 0) {
     state.chartCountdown = liveRefreshSeconds();
     loadTickerStrip();
     if (["INDIA", "CRYPTO", "GLOBAL", "COMMODITIES", "FOREX"].includes(state.activeSection)) {
-      selectInstrument(state.selectedTicker, state.selectedMarket, true, false, true);
+      selectInstrument(state.selectedTicker, state.selectedMarket, false, false, true);
     } else if (state.activeSection === "HOME") {
-      loadGlobalEarth(state.earthCountry, true);
+      loadGlobalEarth(state.earthCountry, false);
     }
   }
   updateLiveAutoBadges();
@@ -1634,6 +1636,15 @@ function initEvents() {
 }
 
 async function runTradeScreener(refresh = false, full = false) {
+  if (state.isScanning && !refresh && !full) return;
+  if (state.scanController) {
+    state.scanController.abort();
+  }
+  const controller = new AbortController();
+  state.scanController = controller;
+  state.isScanning = true;
+  const t0 = performance.now();
+
   const btn = el("screener-scan-btn");
   const deepBtn = el("screener-deep-btn");
   const grid = el("screener-cards-grid");
@@ -1656,14 +1667,15 @@ async function runTradeScreener(refresh = false, full = false) {
       full: full ? "true" : "false",
       refresh: refresh ? "true" : "false",
     });
-    const resp = await fetch(`/api/scan?${params.toString()}`);
+    const resp = await fetch(`/api/scan?${params.toString()}`, { signal: controller.signal });
     const payload = await resp.json();
     if (!resp.ok) {
       throw new Error(payload.detail || "Scan failed");
     }
+    const dur = payload.scan_duration_sec ?? ((performance.now() - t0) / 1000).toFixed(1);
     state.scanResults = payload;
     el("screener-meta").textContent =
-      `${payload.total_scanned} scanned · ${payload.strategy} · ${payload.interval.toUpperCase()} · ${payload.scanned_at}`;
+      `${payload.total_scanned} scanned in ${dur}s · ${payload.strategy} · ${payload.interval.toUpperCase()} · ${payload.scanned_at}`;
     if (el("sum-scanned")) el("sum-scanned").textContent = String(payload.total_scanned ?? payload.count);
     if (el("sum-working")) el("sum-working").textContent = String(payload.strategy_working_count ?? 0);
     if (el("sum-actionable")) el("sum-actionable").textContent = String(payload.actionable_count ?? 0);
@@ -1674,13 +1686,18 @@ async function runTradeScreener(refresh = false, full = false) {
     }
     renderTradeScreener();
   } catch (err) {
+    if (err.name === "AbortError") return;
     grid.innerHTML = `<div class="scanner-empty down-text">Scan error: ${escapeHtml(err.message)}</div>`;
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "⚡ SCAN NOW";
+    if (state.scanController === controller) {
+      state.isScanning = false;
+      state.scanController = null;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⚡ SCAN NOW";
+      }
+      if (deepBtn) deepBtn.disabled = false;
     }
-    if (deepBtn) deepBtn.disabled = false;
   }
 }
 
@@ -1980,7 +1997,7 @@ function tickLiveNews() {
   state.newsCountdown -= 1;
   if (state.newsCountdown <= 0) {
     state.newsCountdown = state.activeSection === "NEWS" ? 15 : 45;
-    loadSectorNews(true);
+    loadSectorNews(false);
   }
   const stamp = state.sectorNews ? state.sectorNews.updated_at : "syncing...";
   el("sector-news-timer").textContent = `LIVE FEED · UPDATED ${stamp} · REFRESH IN ${state.newsCountdown}s`;
